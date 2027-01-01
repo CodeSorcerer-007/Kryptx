@@ -170,8 +170,8 @@ android {
     }
 
     compileOptions {
-        sourceCompatibility = JavaVersion.VERSION_21
-        targetCompatibility = JavaVersion.VERSION_21
+        sourceCompatibility = JavaVersion.VERSION_25
+        targetCompatibility = JavaVersion.VERSION_25
     }
 
     buildFeatures {
@@ -189,6 +189,10 @@ android {
             useLegacyPackaging = false
             keepDebugSymbols.clear()
         }
+    }
+
+    testCoverage {
+        jacocoVersion = libs.versions.jacoco.get()
     }
 
     testOptions {
@@ -231,7 +235,11 @@ android {
 }
 
 kotlin {
-    jvmToolchain(21)
+    jvmToolchain(25)
+}
+
+jacoco {
+    toolVersion = libs.versions.jacoco.get()
 }
 
 dependencies {

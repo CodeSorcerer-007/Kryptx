@@ -209,8 +209,8 @@ Kryptx is officially available on the Google Play Store for seamless installatio
 ## 🛠️ Building & Running Locally
 
 ### Prerequisites
-* **Android Studio**: Ladybug (2024.2.1+) or Meerkat
-* **Java Development Kit (JDK)**: OpenJDK 21 LTS (configured for Java 21 compatibility across all Gradle modules)
+* **Android Studio**: Use a version that supports Android Gradle Plugin 9.0.1 and JDK 25.
+* **Java Development Kit (JDK)**: OpenJDK 25 LTS for all Gradle modules. See the [JDK setup instructions](BUILD.md).
 * **Android SDK**: Platform 36 (Android 16), Build-Tools 36.0.0
 * **Gradle**: 9.1.0 (managed via `./gradlew`)
 
