@@ -19,8 +19,8 @@ By participating in this project, you agree to maintain a respectful, inclusive,
 ## 🚀 Getting Started
 
 ### Prerequisites
-- **Android Studio**: Ladybug (2024.2.1+) or Meerkat
-- **JDK**: OpenJDK 21 LTS (pinned via `org.gradle.java.home` in `gradle.properties`)
+- **Android Studio**: Use a version that supports Android Gradle Plugin 9.0.1 and JDK 25.
+- **JDK**: OpenJDK 25 LTS. Set `JAVA_HOME` and Android Studio’s Gradle JDK as described in [BUILD.md](BUILD.md).
 - **Android SDK**: Platform 36 (Android 16), Build-Tools 36.0.0
 - **Rust** (for native crypto changes): `rustup` with `cargo-ndk` and Android NDK targets
 - **Gradle**: 9.1.0 (managed via `./gradlew`)
@@ -59,7 +59,7 @@ cd app/src/main/rust/kryptx_crypto && cargo test --verbose
 5. **Architecture Decision Records**: Major technical decisions require an ADR in `docs/adr/`. See existing ADRs for the format.
 
 ### Code Style
-- **Language**: Kotlin (JVM 21 target) for Android, Rust 2024 edition for native crypto
+- **Language**: Kotlin (JVM 25 target) for Android, Rust 2024 edition for native crypto
 - **UI**: Jetpack Compose with Material 3
 - **Formatting**: Follow the existing code conventions. Use `KDoc` for all public APIs.
 - **Naming**: Use descriptive names. Security-critical classes should have clear, intention-revealing names.

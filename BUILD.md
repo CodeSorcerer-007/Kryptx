@@ -7,11 +7,13 @@ This document specifies the exact instructions, toolchain requirements, and cros
 ## 🛠️ Prerequisites
 
 ### 1. Java Development Kit (JDK)
-- **Required:** OpenJDK 21 (Temurin / Zulu recommended)
-- Verify with:
+- **Required:** OpenJDK 25 LTS. CI uses Eclipse Temurin 25.
+- Set `JAVA_HOME` to your JDK 25 installation. In Android Studio, select the same JDK under **Settings → Build, Execution, Deployment → Build Tools → Gradle → Gradle JDK**.
+- From the repository root, check that both the Gradle launcher and daemon use JDK 25.
   ```bash
-  java -version
-  # Must report: openjdk version "21.x.x"
+  export JAVA_HOME="/path/to/jdk-25"
+  export PATH="$JAVA_HOME/bin:$PATH"
+  ./gradlew --version
   ```
 
 ### 2. Android SDK & NDK
