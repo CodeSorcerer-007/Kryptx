@@ -77,6 +77,7 @@ class KryptxCredentialProviderService : CredentialProviderService() {
         if (!isUnlocked) {
             val unlockIntent = Intent(this, CredentialAuthActivity::class.java).apply {
                 setPackage(packageName)
+                identifier = java.util.UUID.randomUUID().toString()
                 action = CredentialConstants.ACTION_UNLOCK_VAULT
                 putExtra(CredentialConstants.EXTRA_AUTH_TOKEN, CredentialAuthTokenManager.generateToken())
                 putExtra(CredentialConstants.EXTRA_ORIGIN, targetOrigin)
@@ -86,7 +87,7 @@ class KryptxCredentialProviderService : CredentialProviderService() {
                 this,
                 REQUEST_CODE_UNLOCK,
                 unlockIntent,
-                PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+                PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_ONE_SHOT
             )
             val actionSlice = KryptxCredentialProviderSliceHelper.createActionSlice(
                 title = "🔒 Unlock Kryptx Vault",
@@ -121,6 +122,7 @@ class KryptxCredentialProviderService : CredentialProviderService() {
                         val option = passkeyOptions.first()
                         val intent = Intent(this@KryptxCredentialProviderService, CredentialAuthActivity::class.java).apply {
                             setPackage(packageName)
+                            identifier = java.util.UUID.randomUUID().toString()
                             action = CredentialConstants.ACTION_ASSERT_PASSKEY
                             putExtra(CredentialConstants.EXTRA_AUTH_TOKEN, CredentialAuthTokenManager.generateToken())
                             putExtra(CredentialConstants.EXTRA_ITEM_ID, item.id)
@@ -134,7 +136,7 @@ class KryptxCredentialProviderService : CredentialProviderService() {
                             this@KryptxCredentialProviderService,
                             item.id.hashCode(),
                             intent,
-                            PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+                            PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_ONE_SHOT
                         )
                         val slice = KryptxCredentialProviderSliceHelper.createCredentialEntrySlice(
                             context = this@KryptxCredentialProviderService,
@@ -155,6 +157,7 @@ class KryptxCredentialProviderService : CredentialProviderService() {
                         val option = passwordOptions.first()
                         val intent = Intent(this@KryptxCredentialProviderService, CredentialAuthActivity::class.java).apply {
                             setPackage(packageName)
+                            identifier = java.util.UUID.randomUUID().toString()
                             action = CredentialConstants.ACTION_GET_PASSWORD
                             putExtra(CredentialConstants.EXTRA_AUTH_TOKEN, CredentialAuthTokenManager.generateToken())
                             putExtra(CredentialConstants.EXTRA_ITEM_ID, item.id)
@@ -167,7 +170,7 @@ class KryptxCredentialProviderService : CredentialProviderService() {
                             this@KryptxCredentialProviderService,
                             item.id.hashCode(),
                             intent,
-                            PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+                            PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_ONE_SHOT
                         )
                         val slice = KryptxCredentialProviderSliceHelper.createCredentialEntrySlice(
                             context = this@KryptxCredentialProviderService,
@@ -188,6 +191,7 @@ class KryptxCredentialProviderService : CredentialProviderService() {
                 if (entryCount == 0) {
                     val searchIntent = Intent(this@KryptxCredentialProviderService, CredentialAuthActivity::class.java).apply {
                         setPackage(packageName)
+                        identifier = java.util.UUID.randomUUID().toString()
                         action = CredentialConstants.ACTION_SEARCH_VAULT
                         putExtra(CredentialConstants.EXTRA_AUTH_TOKEN, CredentialAuthTokenManager.generateToken())
                         putExtra(CredentialConstants.EXTRA_ORIGIN, targetOrigin)
@@ -197,7 +201,7 @@ class KryptxCredentialProviderService : CredentialProviderService() {
                         this@KryptxCredentialProviderService,
                         REQUEST_CODE_SEARCH,
                         searchIntent,
-                        PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+                        PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_ONE_SHOT
                     )
                     val actionSlice = KryptxCredentialProviderSliceHelper.createActionSlice(
                         title = "Search Kryptx Vault",
@@ -207,9 +211,14 @@ class KryptxCredentialProviderService : CredentialProviderService() {
                     responseBuilder.addAction(Action(actionSlice))
                 }
 
-                callback.onResult(responseBuilder.build())
-            } catch (t: Throwable) {
-                SecurityLogger.error("CredentialProvider", "Error in onBeginGetCredential", t)
+                if (cancellationSignal.isCanceled) return@launch
+                val response = if (app.sessionManager.isUnlocked.value) responseBuilder.build()
+                    else BeginGetCredentialResponse.Builder().build()
+                callback.onResult(response)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                SecurityLogger.error("CredentialProvider", "Error in onBeginGetCredential", e)
                 callback.onResult(BeginGetCredentialResponse.Builder().build())
             }
         }
@@ -266,6 +275,7 @@ class KryptxCredentialProviderService : CredentialProviderService() {
 
         val createIntent = Intent(this, CredentialAuthActivity::class.java).apply {
             setPackage(packageName)
+            identifier = java.util.UUID.randomUUID().toString()
             action = CredentialConstants.ACTION_CREATE_CREDENTIAL
             putExtra(CredentialConstants.EXTRA_AUTH_TOKEN, CredentialAuthTokenManager.generateToken())
             putExtra(CredentialConstants.EXTRA_CREDENTIAL_TYPE, requestType)
@@ -277,7 +287,7 @@ class KryptxCredentialProviderService : CredentialProviderService() {
             this,
             REQUEST_CODE_CREATE,
             createIntent,
-            PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_ONE_SHOT
         )
 
         val createSlice = KryptxCredentialProviderSliceHelper.createCreateEntrySlice(

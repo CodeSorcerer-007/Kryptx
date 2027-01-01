@@ -6,16 +6,17 @@ Write-Host "`n=== Kryptx Documentation Validation ===" -ForegroundColor Cyan
 Write-Host "Checking consistency across README, CHANGELOG, and docs...`n" -ForegroundColor Gray
 
 $errors = @()
-$expectedTestCount = 715
+$ErrorActionPreference = 'Stop'
+$expectedTestCount = 756
 $expectedVersion = "2.5.1"
 $expectedVersionCode = 31
 
 # Files to check
 $files = @(
-    @{Path="README.md"; Patterns=@("715", "2.5.1", "Code 31")},
-    @{Path="CHANGELOG.md"; Patterns=@("715", "[2.5.1]", "versionCode 31")},
-    @{Path="docs\TEST_COVERAGE.md"; Patterns=@("715", "2.5.1")},
-    @{Path="scripts\verify-test-counts.ps1"; Patterns=@('$expectedCount = 715')}
+    @{Path="README.md"; Patterns=@("Tests-$expectedTestCount%20JVM", "$expectedVersion", "Code $expectedVersionCode")},
+    @{Path="CHANGELOG.md"; Patterns=@("[$expectedVersion]", "versionCode $expectedVersionCode")},
+    @{Path="docs/TEST_COVERAGE.md"; Patterns=@("$expectedTestCount JVM", "$expectedVersion")},
+    @{Path="scripts/verify-test-counts.ps1"; Patterns=@("`$expectedCount = $expectedTestCount")}
 )
 
 foreach ($file in $files) {
@@ -31,7 +32,7 @@ foreach ($file in $files) {
     $allPatternsFound = $true
     
     foreach ($pattern in $file.Patterns) {
-        if ($content -notlike "*$pattern*") {
+        if (-not $content.Contains($pattern)) {
             $errors += "  X Missing pattern '$pattern' in $($file.Path)"
             Write-Host "  X Missing: $pattern" -ForegroundColor Red
             $allPatternsFound = $false
@@ -43,8 +44,8 @@ foreach ($file in $files) {
     }
 }
 
-# Check AndroidManifest for zero-network guarantee
-Write-Host "`nValidating Zero-Network Security Guarantee..." -ForegroundColor Yellow
+# Check AndroidManifest for restricted network permissions
+Write-Host "`nValidating Source Manifest Permissions..." -ForegroundColor Yellow
 $manifest = Get-Content "app\src\main\AndroidManifest.xml" -Raw
 
 $forbiddenPermissions = @(
@@ -72,13 +73,13 @@ if ($errors.Count -eq 0) {
     Write-Host "SUCCESS: All documentation is consistent!" -ForegroundColor Green -BackgroundColor DarkGreen
     Write-Host "  - Test count: $expectedTestCount" -ForegroundColor Gray
     Write-Host "  - Version: $expectedVersion (code $expectedVersionCode)" -ForegroundColor Gray
-    Write-Host "  - Zero-network guarantee: VERIFIED" -ForegroundColor Gray
+    Write-Host "  - Source manifest permission check passed" -ForegroundColor Gray
     exit 0
 } else {
     Write-Host "FAILED: Found $($errors.Count) inconsistencies" -ForegroundColor Red -BackgroundColor DarkRed
     Write-Host ""
-    foreach ($error in $errors) {
-        Write-Host $error -ForegroundColor Red
+    foreach ($issue in $errors) {
+        Write-Host $issue -ForegroundColor Red
     }
     exit 1
 }

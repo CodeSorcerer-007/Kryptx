@@ -30,7 +30,9 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.runtime.remember
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -67,18 +69,18 @@ fun KryptxPrimaryButton(
 ) {
     val shape = RoundedCornerShape(28.dp)
 
-    val infiniteTransition = rememberInfiniteTransition(label = "btn_shimmer")
-    val shimmerProgress by infiniteTransition.animateFloat(
-        initialValue = -1f,
-        targetValue = 2f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 3200, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "btn_shimmer_progress"
-    )
-
     if (useBrandGradient && enabled) {
+        val infiniteTransition = rememberInfiniteTransition(label = "btn_shimmer")
+        val shimmerProgress by infiniteTransition.animateFloat(
+            initialValue = -1f,
+            targetValue = 2f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 3200, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "btn_shimmer_progress"
+        )
+
         Box(
             modifier = modifier
                 .fillMaxWidth()
@@ -128,8 +130,14 @@ fun KryptxPrimaryButton(
             }
         }
     } else {
+        val interaction = remember { MutableInteractionSource() }
+        val view = LocalView.current
         Button(
-            onClick = onClick,
+            interactionSource = interaction,
+            onClick = {
+                KryptxHaptics.tap(view)
+                onClick()
+            },
             modifier = modifier
                 .fillMaxWidth()
                 .height(height)
@@ -137,7 +145,7 @@ fun KryptxPrimaryButton(
                     role = Role.Button
                     this.contentDescription = text
                 }
-                .bounceClick(scaleDown = 0.96f, onClick = onClick),
+                .bounceClick(interactionSource = interaction),
             enabled = enabled,
             shape = shape,
             contentPadding = contentPadding,
@@ -182,8 +190,14 @@ fun KryptxOutlinedButton(
     leadingIcon: (@Composable () -> Unit)? = null
 ) {
     val shape = RoundedCornerShape(26.dp)
+    val interaction = remember { MutableInteractionSource() }
+    val view = LocalView.current
     OutlinedButton(
-        onClick = onClick,
+        interactionSource = interaction,
+        onClick = {
+            KryptxHaptics.tap(view)
+            onClick()
+        },
         modifier = modifier
             .fillMaxWidth()
             .height(height)
@@ -191,7 +205,7 @@ fun KryptxOutlinedButton(
                 role = Role.Button
                 this.contentDescription = text
             }
-            .bounceClick(scaleDown = 0.96f, onClick = onClick),
+            .bounceClick(interactionSource = interaction),
         enabled = enabled,
         shape = shape,
         contentPadding = contentPadding,

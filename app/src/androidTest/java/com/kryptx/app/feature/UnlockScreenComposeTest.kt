@@ -1,10 +1,14 @@
 package com.kryptx.app.feature
 
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasTestTag
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.kryptx.app.core.security.VaultSessionManager
 import com.kryptx.app.fake.FakePreferencesRepository
@@ -48,7 +52,7 @@ class UnlockScreenComposeTest {
 
         composeTestRule.onNodeWithTag("unlock_screen").assertIsDisplayed()
         composeTestRule.onNodeWithTag("master_password_field").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("unlock_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("unlock_button").performScrollTo().assertIsDisplayed()
     }
 
     @Test
@@ -65,7 +69,7 @@ class UnlockScreenComposeTest {
             )
         }
 
-        composeTestRule.onNodeWithTag("secondary_biometric_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("secondary_biometric_button").performScrollTo().assertIsDisplayed()
     }
 
     @Test
@@ -79,8 +83,9 @@ class UnlockScreenComposeTest {
             )
         }
 
-        composeTestRule.onNodeWithTag("master_password_field").performTextInput("MasterPassword123!")
-        composeTestRule.onNodeWithTag("unlock_button").performClick()
+        composeTestRule.onNode(hasSetTextAction() and hasAnyAncestor(hasTestTag("master_password_field"))).performTextInput("MasterPassword123!")
+        composeTestRule.onNodeWithTag("unlock_button").performScrollTo().performClick()
+        composeTestRule.waitUntil(5_000) { unlocked }
         assertTrue("Successful unlock callback should fire", unlocked)
     }
 }

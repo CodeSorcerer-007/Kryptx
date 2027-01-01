@@ -37,20 +37,14 @@ object CredentialAuthTokenManager {
         if (token.isNullOrBlank()) return false
         val tokenBytes = token.toByteArray(Charsets.UTF_8)
         val now = System.currentTimeMillis()
-        var matchedKey: String? = null
         for ((activeKey, expiry) in activeTokens) {
             val activeBytes = activeKey.toByteArray(Charsets.UTF_8)
             if (now <= expiry && com.kryptx.app.core.crypto.SecureMemory.safeEquals(tokenBytes, activeBytes)) {
-                matchedKey = activeKey
-                break
+                // A concurrent caller may already have consumed this token.
+                return activeTokens.remove(activeKey, expiry)
             }
         }
-        return if (matchedKey != null) {
-            activeTokens.remove(matchedKey)
-            true
-        } else {
-            false
-        }
+        return false
     }
 
     private fun cleanExpiredTokens() {

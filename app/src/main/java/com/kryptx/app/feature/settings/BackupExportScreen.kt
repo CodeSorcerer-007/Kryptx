@@ -1,6 +1,5 @@
 package com.kryptx.app.feature.settings
 
-import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -41,6 +40,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -71,6 +71,8 @@ import com.kryptx.app.core.designsystem.theme.KryptxEmerald
 import com.kryptx.app.core.designsystem.theme.KryptxPurple
 import com.kryptx.app.core.designsystem.theme.KryptxRed
 import com.kryptx.app.core.migration.AirGapQrFountainCodec
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -79,8 +81,6 @@ import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-
-
 
 @Composable
 fun BackupExportScreen(
@@ -93,12 +93,9 @@ fun BackupExportScreen(
     val scope = rememberCoroutineScope()
 
     // Dialogs
-    var showEncryptedExportDialog by remember { mutableStateOf(false) }
+    var exportType by remember { mutableStateOf<ProtectedExport?>(null) }
     var showPlaintextWarningDialog by remember { mutableStateOf(false) }
     var showImportDialog by remember { mutableStateOf(false) }
-    var showOfflineHtmlDialog by remember { mutableStateOf(false) }
-    var showAirGapPasswordDialog by remember { mutableStateOf(false) }
-    var airGapExportPasswordChars by remember { mutableStateOf(CharArray(0)) }
     var showAirGapTransmitterDialog by remember { mutableStateOf(false) }
     var airGapFrames by remember { mutableStateOf<List<String>>(emptyList()) }
     var showAirGapReceiverDialog by remember { mutableStateOf(false) }
@@ -106,187 +103,22 @@ fun BackupExportScreen(
     // Distributed Shamir Secret Sharing state
     var showShamirSplitDialog by remember { mutableStateOf(false) }
     var showShamirRestoreDialog by remember { mutableStateOf(false) }
-    var shamirThreshold by remember { mutableStateOf(2) }
-    var shamirTotalShares by remember { mutableStateOf(3) }
-    var collectedShamirShares by remember { mutableStateOf<List<com.kryptx.app.core.crypto.ShamirShare>>(emptyList()) }
-    var currentShardInput by remember { mutableStateOf("") }
-    var shamirShardError by remember { mutableStateOf<String?>(null) }
-    var shamirRestoreSuccessMessage by remember { mutableStateOf<String?>(null) }
-
-    // Pending export bytes — held while waiting for SAF URI to be picked
-    var pendingEncryptedBytes by remember { mutableStateOf<ByteArray?>(null) }
-    var pendingKpqcBytes by remember { mutableStateOf<ByteArray?>(null) }
-    var pendingCsvBytes by remember { mutableStateOf<ByteArray?>(null) }
-    var pendingHtmlBytes by remember { mutableStateOf<ByteArray?>(null) }
-    var pendingShamirPdfFile by remember { mutableStateOf<java.io.File?>(null) }
-    // Import bytes — held while the password dialog is open
+    var shamirThreshold by remember { mutableIntStateOf(2) }
+    var shamirTotalShares by remember { mutableIntStateOf(3) }
     var pendingImportBytes by remember { mutableStateOf<ByteArray?>(null) }
-
+    val app = remember(context) { context.applicationContext as? com.kryptx.app.KryptxApplication }
     DisposableEffect(Unit) {
         onDispose {
-            pendingEncryptedBytes?.let { SecureMemory.wipe(it) }
-            pendingKpqcBytes?.let { SecureMemory.wipe(it) }
-            pendingCsvBytes?.let { SecureMemory.wipe(it) }
-            pendingHtmlBytes?.let { SecureMemory.wipe(it) }
-            pendingImportBytes?.let { SecureMemory.wipe(it) }
-            pendingShamirPdfFile?.delete()
-            SecureMemory.wipe(airGapExportPasswordChars)
+            SecureMemory.wipe(pendingImportBytes)
         }
     }
 
-    val app = remember(context) { context.applicationContext as? com.kryptx.app.KryptxApplication }
-
-    // Offline Web Vault HTML launcher
-    val saveHtmlLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.CreateDocument("text/html")
-    ) { uri: Uri? ->
-        app?.sessionManager?.setPickerActive(false)
-        val bytes = pendingHtmlBytes
-        pendingHtmlBytes = null
-        if (uri != null && bytes != null) {
-            scope.launch {
-                val written = writeToUri(context, uri, bytes)
-                SecureMemory.wipe(bytes)
-                snackbarHostState.showSnackbar(
-                    if (written) "Offline Web Vault (.html) saved successfully!"
-                    else "Failed to write HTML file."
-                )
-            }
-        } else {
-            bytes?.let { SecureMemory.wipe(it) }
-        }
-    }
-
-    // ── SAF launchers ──────────────────────────────────────────────────────────
-
-    // Post-Quantum Signed Vault Archive (.kpqc) launcher
-    val saveKpqcLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.CreateDocument("application/octet-stream")
-    ) { uri: Uri? ->
-        app?.sessionManager?.setPickerActive(false)
-        val bytes = pendingKpqcBytes
-        pendingKpqcBytes = null
-        if (uri != null && bytes != null) {
-            scope.launch {
-                val written = writeToUri(context, uri, bytes)
-                SecureMemory.wipe(bytes)
-                snackbarHostState.showSnackbar(
-                    if (written) "Post-Quantum Signed Archive (.kpqc) saved successfully."
-                    else "Failed to write .kpqc file."
-                )
-            }
-        } else {
-            bytes?.let { SecureMemory.wipe(it) }
-        }
-    }
-
-    // Encrypted backup: user picks where to save the .kryptx file
-    val saveEncryptedLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.CreateDocument("application/json")
-    ) { uri: Uri? ->
-        app?.sessionManager?.setPickerActive(false)
-        val bytes = pendingEncryptedBytes
-        pendingEncryptedBytes = null
-        if (uri != null && bytes != null) {
-            scope.launch {
-                val written = writeToUri(context, uri, bytes)
-                SecureMemory.wipe(bytes)
-                snackbarHostState.showSnackbar(
-                    if (written) "Encrypted backup saved successfully."
-                    else "Failed to write backup file."
-                )
-            }
-        } else {
-            bytes?.let { SecureMemory.wipe(it) }
-        }
-    }
-
-    // CSV export: user picks where to save the .csv file
-    val saveCsvLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.CreateDocument("text/csv")
-    ) { uri: Uri? ->
-        app?.sessionManager?.setPickerActive(false)
-        val bytes = pendingCsvBytes
-        pendingCsvBytes = null
-        if (uri != null && bytes != null) {
-            scope.launch {
-                val written = writeToUri(context, uri, bytes)
-                SecureMemory.wipe(bytes)
-                snackbarHostState.showSnackbar(
-                    if (written) "CSV exported successfully."
-                    else "Failed to write CSV file."
-                )
-            }
-        } else {
-            bytes?.let { SecureMemory.wipe(it) }
-        }
-    }
-
-    // Emergency Kit PDF: user picks where to save the PDF
-    val savePdfLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.CreateDocument("application/pdf")
-    ) { uri: Uri? ->
-        app?.sessionManager?.setPickerActive(false)
-        if (uri != null) {
-            scope.launch {
-                try {
-                    val saltBase64 = app?.dbHelper?.getMetadata(com.kryptx.app.core.database.KryptxDatabaseHelper.KEY_SALT) ?: ""
-                    val kdfAlgo = app?.dbHelper?.getMetadata(com.kryptx.app.core.database.KryptxDatabaseHelper.KEY_KDF_ALGORITHM) ?: "argon2id"
-                    val activeVaultId = app?.vaultRepository?.getActiveVaultId() ?: "personal"
-                    val recoveryUri = "kryptx://recovery?vault=$activeVaultId&salt=$saltBase64&kdf=$kdfAlgo"
-
-                    val memoryKb = app?.dbHelper?.getMetadata("argon2_memory_kb")?.toIntOrNull() ?: 65536
-                    val memoryMb = memoryKb / 1024
-                    val iterations = app?.dbHelper?.getMetadata("argon2_iterations")?.toIntOrNull() ?: 3
-                    val parallelism = app?.dbHelper?.getMetadata("argon2_parallelism")?.toIntOrNull() ?: 4
-                    val dynamicEncSpec = "AES-256-GCM + Argon2id ($memoryMb MB, $iterations passes, $parallelism lanes)"
-
-                    val pdfFile = com.kryptx.app.core.generator.EmergencyKitGenerator
-                        .generateEmergencyKitPdf(
-                            context = context,
-                            accountIdentifier = "$activeVaultId Vault",
-                            recoveryPayload = recoveryUri,
-                            encryptionSpec = dynamicEncSpec
-                        )
-                    val pdfBytes = pdfFile.readBytes()
-                    val written = writeToUri(context, uri, pdfBytes)
-                    SecureMemory.wipe(pdfBytes)
-                    pdfFile.delete() // clean up cache file
-                    snackbarHostState.showSnackbar(
-                        if (written) "Emergency Kit PDF saved." else "Failed to save PDF."
-                    )
-                } catch (e: Exception) {
-                    snackbarHostState.showSnackbar("Failed to generate PDF: ${e.message}")
-                }
-            }
-        }
-    }
-
-    // Shamir Secret Sharing PDF launcher
-    val saveShamirPdfLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.CreateDocument("application/pdf")
-    ) { uri: Uri? ->
-        app?.sessionManager?.setPickerActive(false)
-        val file = pendingShamirPdfFile
-        pendingShamirPdfFile = null
-        if (uri != null && file != null) {
-            scope.launch {
-                try {
-                    val pdfBytes = file.readBytes()
-                    val written = writeToUri(context, uri, pdfBytes)
-                    SecureMemory.wipe(pdfBytes)
-                    file.delete()
-                    snackbarHostState.showSnackbar(
-                        if (written) "Shamir Shards Recovery Kit PDF saved." else "Failed to save PDF."
-                    )
-                } catch (e: Exception) {
-                    snackbarHostState.showSnackbar("Failed to save PDF: ${e.message}")
-                }
-            }
-        } else {
-            file?.delete()
-        }
-    }
+    val saveHtml = rememberBackupSaver(app, snackbarHostState, "text/html", "Offline web vault saved.")
+    val saveKpqc = rememberBackupSaver(app, snackbarHostState, "application/octet-stream", "Signed archive saved.")
+    val saveEncrypted = rememberBackupSaver(app, snackbarHostState, "application/json", "Encrypted backup saved.")
+    val saveCsv = rememberBackupSaver(app, snackbarHostState, "text/csv", "CSV exported.")
+    val savePdf = rememberBackupSaver(app, snackbarHostState, "application/pdf", "Emergency kit saved.")
+    val saveShamir = rememberBackupSaver(app, snackbarHostState, "application/pdf", "Recovery cards saved.")
 
     // Import: user picks any backup file (JSON, CSV, .kryptx)
     val openImportLauncher = rememberLauncherForActivityResult(
@@ -295,12 +127,24 @@ fun BackupExportScreen(
         app?.sessionManager?.setPickerActive(false)
         if (uri != null) {
             scope.launch {
-                val bytes = readFromUri(context, uri)
-                if (bytes != null) {
-                    showImportDialog = true
-                    pendingImportBytes = bytes
-                } else {
+                var bytes: ByteArray? = null
+                try {
+                    withContext(Dispatchers.IO) {
+                        bytes = readBackup(context.contentResolver.openInputStream(uri))
+                    }
+                    if (bytes == null) {
+                        snackbarHostState.showSnackbar("Choose a nonempty backup up to 50 MB.")
+                    } else {
+                        pendingImportBytes = bytes
+                        bytes = null
+                        showImportDialog = true
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
                     snackbarHostState.showSnackbar("Could not read the selected file.")
+                } finally {
+                    SecureMemory.wipe(bytes)
                 }
             }
         }
@@ -361,7 +205,7 @@ fun BackupExportScreen(
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                             Text(
-                                text = "Saves all credentials protected with post-quantum ML-KEM-768 hybrid encryption and ML-DSA-65 signature using an export passphrase.",
+                                text = "Create an encrypted .kryptx file. Store it separately and keep the export passphrase safe.",
                                 fontSize = 12.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -372,7 +216,7 @@ fun BackupExportScreen(
                         text = "Export Encrypted Vault",
                         containerColor = KryptxBlue,
                         contentColor = Color.White,
-                        onClick = { showEncryptedExportDialog = true }
+                        onClick = { exportType = ProtectedExport.BACKUP }
                     )
                 }
             }
@@ -398,7 +242,7 @@ fun BackupExportScreen(
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                             Text(
-                                text = "NIST FIPS 203 (ML-KEM-768) encrypted & FIPS 204 (ML-DSA-65) digitally signed binary archive for quantum immunity.",
+                                text = "This signed archive needs the original vault keys. Use a passphrase backup to move to a new device.",
                                 fontSize = 12.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -413,15 +257,8 @@ fun BackupExportScreen(
                             scope.launch {
                                 val bytes = viewModel.exportSignedPostQuantumArchive()
                                 if (bytes != null) {
-                                    pendingKpqcBytes = bytes
                                     val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-                                    app?.sessionManager?.setPickerActive(true)
-                                    try {
-                                        saveKpqcLauncher.launch("Kryptx_Vault_PQC_$timestamp.kpqc")
-                                    } catch (e: Throwable) {
-                                        app?.sessionManager?.setPickerActive(false)
-                                        snackbarHostState.showSnackbar("Unable to open file saver: ${e.message}")
-                                    }
+                                    saveKpqc("Kryptx_Vault_PQC_$timestamp.kpqc", BackupDocument(bytes))
                                 } else {
                                     snackbarHostState.showSnackbar("Export failed — vault may be locked.")
                                 }
@@ -452,7 +289,7 @@ fun BackupExportScreen(
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                             Text(
-                                text = "Generates a 1-page PDF with your vault specs, QR recovery key, and custody guidelines.",
+                                text = "Print a reference sheet with setup details. It cannot reset your password or restore your data.",
                                 fontSize = 12.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -465,14 +302,8 @@ fun BackupExportScreen(
                         textColor = KryptxEmerald,
                         onClick = {
                             val timestamp = SimpleDateFormat("yyyyMMdd", Locale.US).format(Date())
-                            app?.sessionManager?.setPickerActive(true)
-                            try {
-                                savePdfLauncher.launch("Kryptx_EmergencyKit_$timestamp.pdf")
-                            } catch (e: Throwable) {
-                                app?.sessionManager?.setPickerActive(false)
-                                scope.launch {
-                                    snackbarHostState.showSnackbar("Unable to open file saver: ${e.message}")
-                                }
+                            if (app != null) {
+                                savePdf("Kryptx_EmergencyKit_$timestamp.pdf", recoveryDocument(app, viewModel))
                             }
                         }
                     )
@@ -511,7 +342,7 @@ fun BackupExportScreen(
                         text = "Export Offline Web Vault (.html)",
                         borderColor = KryptxEmerald,
                         textColor = KryptxEmerald,
-                        onClick = { showOfflineHtmlDialog = true }
+                        onClick = { exportType = ProtectedExport.HTML }
                     )
                 }
             }
@@ -531,13 +362,13 @@ fun BackupExportScreen(
                         Spacer(modifier = Modifier.width(12.dp))
                         Column {
                             Text(
-                                text = "Distributed Recovery Shards (Shamir's SSS)",
+                                text = "Printed recovery cards",
                                 fontSize = 15.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                             Text(
-                                text = "Cryptographically split your emergency recovery key into k-of-n threshold shards (e.g., 2-of-3 or 3-of-5). Distribute among trusted trustees with zero risk from single shard compromise.",
+                                text = "Split setup details across printed cards. You still need your password and an encrypted backup to restore your data.",
                                 fontSize = 12.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -549,24 +380,18 @@ fun BackupExportScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         KryptxOutlinedButton(
-                            text = "Split Shards (PDF)",
+                            text = "Print cards",
                             borderColor = KryptxCyan,
                             textColor = KryptxCyan,
                             modifier = Modifier.weight(1f),
                             onClick = { showShamirSplitDialog = true }
                         )
                         KryptxOutlinedButton(
-                            text = "Reconstruct Token",
+                            text = "Read cards",
                             borderColor = KryptxEmerald,
                             textColor = KryptxEmerald,
                             modifier = Modifier.weight(1f),
-                            onClick = {
-                                collectedShamirShares = emptyList()
-                                currentShardInput = ""
-                                shamirShardError = null
-                                shamirRestoreSuccessMessage = null
-                                showShamirRestoreDialog = true
-                            }
+                            onClick = { showShamirRestoreDialog = true }
                         )
                     }
                 }
@@ -639,7 +464,7 @@ fun BackupExportScreen(
             Spacer(modifier = Modifier.height(20.dp))
 
             Text(
-                text = "SOVEREIGN AIR-GAP QR SYNC",
+                text = "OFFLINE QR TRANSFER",
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Bold,
                 color = KryptxCyan,
@@ -680,7 +505,7 @@ fun BackupExportScreen(
                             borderColor = KryptxCyan,
                             textColor = KryptxCyan,
                             modifier = Modifier.weight(1f),
-                            onClick = { showAirGapPasswordDialog = true }
+                            onClick = { exportType = ProtectedExport.QR }
                         )
                         KryptxOutlinedButton(
                             text = "Receive via Camera",
@@ -741,146 +566,49 @@ fun BackupExportScreen(
         }
     }
 
-    // ── Encrypted Export passphrase dialog ────────────────────────────────────
-    if (showEncryptedExportDialog) {
-        var exportPassChars by remember { mutableStateOf(CharArray(0)) }
-        AlertDialog(
-            onDismissRequest = {
-                showEncryptedExportDialog = false
-                SecureMemory.wipe(exportPassChars)
-                exportPassChars = CharArray(0)
-            },
-            title = { Text("Set Export Passphrase") },
-            text = {
-                Column {
-                    Text(
-                        text = "Enter a password to encrypt this backup. You will need it to restore.",
-                        fontSize = 13.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(modifier = Modifier.height(12.dp))
-                    SecureTextField(
-                        value = exportPassChars,
-                        onValueChange = { exportPassChars = it },
-                        label = "Export Passphrase",
-                        isPassword = true
-                    )
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        val pass = exportPassChars.copyOf()
-                        showEncryptedExportDialog = false
-                        SecureMemory.wipe(exportPassChars)
-                        exportPassChars = CharArray(0)
-                        scope.launch {
-                            val bytes = try {
-                                viewModel.exportEncryptedBackup(pass)
+    exportType?.let { type ->
+        ExportPassphraseDialog(
+            type = type,
+            dismiss = { exportType = null },
+            confirm = { pass ->
+                exportType = null
+                scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                    val bytes = try {
+                        if (type == ProtectedExport.HTML) viewModel.exportOfflineWebVault(pass)
+                        else viewModel.exportEncryptedBackup(pass)
+                    } finally {
+                        SecureMemory.wipe(pass)
+                    }
+                    if (bytes == null) {
+                        snackbarHostState.showSnackbar("Could not export the vault. Check that it is unlocked.")
+                        return@launch
+                    }
+                    val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+                    when (type) {
+                        ProtectedExport.BACKUP -> saveEncrypted("Kryptx_Backup_$timestamp.kryptx", BackupDocument(bytes))
+                        ProtectedExport.HTML -> saveHtml("Kryptx_OfflineVault_$timestamp.html", BackupDocument(bytes))
+                        ProtectedExport.QR -> {
+                            val frames = try {
+                                withContext(Dispatchers.Default) { AirGapQrFountainCodec.encodeFountain(bytes) }
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (_: Exception) {
+                                emptyList()
                             } finally {
-                                SecureMemory.wipe(pass)
+                                SecureMemory.wipe(bytes)
                             }
-                            if (bytes != null) {
-                                pendingEncryptedBytes = bytes
-                                val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-                                app?.sessionManager?.setPickerActive(true)
-                                try {
-                                    saveEncryptedLauncher.launch("Kryptx_Backup_$timestamp.kryptx")
-                                } catch (e: Throwable) {
-                                    app?.sessionManager?.setPickerActive(false)
-                                    snackbarHostState.showSnackbar("Unable to open file saver: ${e.message}")
-                                }
+                            if (frames.isEmpty()) {
+                                snackbarHostState.showSnackbar("Unable to prepare the QR transfer.")
                             } else {
-                                snackbarHostState.showSnackbar("Export failed — vault may be locked.")
+                                airGapFrames = frames
+                                showAirGapTransmitterDialog = true
                             }
                         }
                     }
-                ) {
-                    Text("Export", color = KryptxBlue, fontWeight = FontWeight.Bold)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = {
-                    showEncryptedExportDialog = false
-                    SecureMemory.wipe(exportPassChars)
-                    exportPassChars = CharArray(0)
-                }) {
-                    Text("Cancel")
                 }
             }
         )
     }
-
-    // ── Offline Web Vault dialog ──────────────────────────────────────────────
-    if (showOfflineHtmlDialog) {
-        var exportPassChars by remember { mutableStateOf(CharArray(0)) }
-        AlertDialog(
-            onDismissRequest = {
-                showOfflineHtmlDialog = false
-                SecureMemory.wipe(exportPassChars)
-                exportPassChars = CharArray(0)
-            },
-            title = { Text("Offline Web Vault Companion") },
-            text = {
-                Column {
-                    Text(
-                        text = "Enter a password to encrypt this offline HTML vault. You will enter this in your desktop browser to view and copy credentials 100% offline.",
-                        fontSize = 13.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(modifier = Modifier.height(12.dp))
-                    SecureTextField(
-                        value = exportPassChars,
-                        onValueChange = { exportPassChars = it },
-                        label = "Export Passphrase",
-                        isPassword = true
-                    )
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        val pass = exportPassChars.copyOf()
-                        showOfflineHtmlDialog = false
-                        SecureMemory.wipe(exportPassChars)
-                        exportPassChars = CharArray(0)
-                        scope.launch {
-                            val bytes = try {
-                                viewModel.exportOfflineWebVault(pass)
-                            } finally {
-                                SecureMemory.wipe(pass)
-                            }
-                            if (bytes != null) {
-                                pendingHtmlBytes = bytes
-                                val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-                                app?.sessionManager?.setPickerActive(true)
-                                try {
-                                    saveHtmlLauncher.launch("Kryptx_OfflineVault_$timestamp.html")
-                                } catch (e: Throwable) {
-                                    app?.sessionManager?.setPickerActive(false)
-                                    snackbarHostState.showSnackbar("Unable to open file saver: ${e.message}")
-                                }
-                            } else {
-                                snackbarHostState.showSnackbar("Export failed — vault may be locked.")
-                            }
-                        }
-                    }
-                ) {
-                    Text("Export HTML", color = KryptxEmerald, fontWeight = FontWeight.Bold)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = {
-                    showOfflineHtmlDialog = false
-                    SecureMemory.wipe(exportPassChars)
-                    exportPassChars = CharArray(0)
-                }) {
-                    Text("Cancel")
-                }
-            }
-        )
-    }
-
 
     // ── Plaintext CSV warning dialog ──────────────────────────────────────────
     if (showPlaintextWarningDialog) {
@@ -890,7 +618,7 @@ fun BackupExportScreen(
             text = {
                 Text(
                     text = "Exporting to plaintext CSV stores every password in unencrypted text. " +
-                            "Any app or person with access to the file can read them. " +
+                            "Anyone with the file can read them. CSV omits some fields and cannot transfer passkeys. " +
                             "Delete the file from your device when you are finished.",
                     fontSize = 13.sp,
                     lineHeight = 18.sp
@@ -903,15 +631,8 @@ fun BackupExportScreen(
                         scope.launch {
                             val bytes = viewModel.exportPlaintextCsv()
                             if (bytes != null) {
-                                pendingCsvBytes = bytes
                                 val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-                                app?.sessionManager?.setPickerActive(true)
-                                try {
-                                    saveCsvLauncher.launch("Kryptx_Export_$timestamp.csv")
-                                } catch (e: Throwable) {
-                                    app?.sessionManager?.setPickerActive(false)
-                                    snackbarHostState.showSnackbar("Unable to open file saver: ${e.message}")
-                                }
+                                saveCsv("Kryptx_Export_$timestamp.csv", BackupDocument(bytes))
                             } else {
                                 snackbarHostState.showSnackbar("Export failed — vault may be locked.")
                             }
@@ -931,6 +652,7 @@ fun BackupExportScreen(
     // ── Import dialog (after file is opened) ──────────────────────────────────
     if (showImportDialog) {
         var importPasswordChars by remember { mutableStateOf(CharArray(0)) }
+        DisposableEffect(Unit) { onDispose { SecureMemory.wipe(importPasswordChars) } }
         AlertDialog(
             onDismissRequest = {
                 showImportDialog = false
@@ -951,7 +673,7 @@ fun BackupExportScreen(
                     Spacer(modifier = Modifier.height(12.dp))
                     SecureTextField(
                         value = importPasswordChars,
-                        onValueChange = { importPasswordChars = it },
+                        onValueChange = { SecureMemory.wipe(importPasswordChars); importPasswordChars = it },
                         label = "Backup Password (if encrypted)",
                         isPassword = true
                     )
@@ -961,15 +683,10 @@ fun BackupExportScreen(
                 TextButton(
                     onClick = {
                         val bytes = pendingImportBytes
-                        val pass = if (importPasswordChars.isNotEmpty()) importPasswordChars.copyOf() else null
                         showImportDialog = false
                         pendingImportBytes = null
-                        SecureMemory.wipe(importPasswordChars)
-                        importPasswordChars = CharArray(0)
                         if (bytes != null) {
-                            viewModel.importFromBytes(bytes, pass) { count ->
-                                SecureMemory.wipe(bytes)
-                                pass?.let { SecureMemory.wipe(it) }
+                            viewModel.importFromBytes(bytes, importPasswordChars) { count ->
                                 scope.launch {
                                     if (count > 0) {
                                         snackbarHostState.showSnackbar("Successfully imported $count credentials.")
@@ -996,108 +713,43 @@ fun BackupExportScreen(
         )
     }
 
-    if (showAirGapPasswordDialog) {
-        AlertDialog(
-            onDismissRequest = {
-                showAirGapPasswordDialog = false
-                SecureMemory.wipe(airGapExportPasswordChars)
-                airGapExportPasswordChars = CharArray(0)
-            },
-            title = { Text("Transmit via Animated QR") },
-            text = {
-                Column {
-                    Text(
-                        text = "Enter a passphrase to encrypt your vault archive before streaming high-density animated QR frames.",
-                        fontSize = 13.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        lineHeight = 18.sp
-                    )
-                    Spacer(modifier = Modifier.height(12.dp))
-                    SecureTextField(
-                        value = airGapExportPasswordChars,
-                        onValueChange = { airGapExportPasswordChars = it },
-                        label = "Export Passphrase",
-                        isPassword = true
-                    )
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        val pass = airGapExportPasswordChars.copyOf()
-                        showAirGapPasswordDialog = false
-                        SecureMemory.wipe(airGapExportPasswordChars)
-                        airGapExportPasswordChars = CharArray(0)
-                        if (pass.isNotEmpty()) {
-                            scope.launch {
-                                val bytes = try {
-                                    viewModel.exportEncryptedBackup(pass)
-                                } finally {
-                                    SecureMemory.wipe(pass)
-                                }
-                                if (bytes != null) {
-                                    val frames = try {
-                                        AirGapQrFountainCodec.encodeFountain(bytes)
-                                    } finally {
-                                        SecureMemory.wipe(bytes)
-                                    }
-                                    airGapFrames = frames
-                                    showAirGapTransmitterDialog = true
-                                } else {
-                                    snackbarHostState.showSnackbar("Failed to encrypt vault for air-gap transmission.")
-                                }
-                            }
-                        }
-                    }
-                ) {
-                    Text("Start Streaming", color = KryptxCyan, fontWeight = FontWeight.Bold)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = {
-                    showAirGapPasswordDialog = false
-                    SecureMemory.wipe(airGapExportPasswordChars)
-                    airGapExportPasswordChars = CharArray(0)
-                }) { Text("Cancel") }
-            }
-        )
-    }
-
     if (showAirGapTransmitterDialog && airGapFrames.isNotEmpty()) {
-        var activeFrameIndex by remember { mutableStateOf(0) }
+        var activeFrameIndex by remember { mutableIntStateOf(0) }
         var currentBitmap by remember { mutableStateOf<Bitmap?>(null) }
 
-        // Lazy frame generation: Generates only the active frame on-the-fly and recycles
-        // the previous bitmap, capping heap allocation to a single frame (< 300 KB) instead
-        // of pre-rendering hundreds of MBs into a static list and triggering OutOfMemoryError.
-        LaunchedEffect(airGapFrames) {
-            activeFrameIndex = 0
-            while (isActive && airGapFrames.isNotEmpty()) {
-                val frame = airGapFrames[activeFrameIndex % airGapFrames.size]
+        // Dismissing the dialog can clear airGapFrames while a frame is being rendered.
+        val frames = airGapFrames
+        LaunchedEffect(frames) {
+            var index = 0
+            while (isActive) {
                 val bmp = withContext(Dispatchers.Default) {
-                    generateQrBitmap(frame, 380)
+                    generateQrBitmap(frames[index], 380)
                 }
-                currentBitmap?.recycle()
+                if (bmp == null) {
+                    showAirGapTransmitterDialog = false
+                    airGapFrames = emptyList()
+                    scope.launch { snackbarHostState.showSnackbar("Unable to display the QR transfer.") }
+                    break
+                }
                 currentBitmap = bmp
+                activeFrameIndex = index
                 delay(180L)
-                activeFrameIndex = (activeFrameIndex + 1) % airGapFrames.size
+                index = (index + 1) % frames.size
             }
         }
 
-        DisposableEffect(Unit) {
-            onDispose {
-                currentBitmap?.recycle()
-                currentBitmap = null
-            }
+        // Release the old image only after Compose has replaced it.
+        DisposableEffect(currentBitmap) {
+            val displayed = currentBitmap
+            onDispose { displayed?.recycle() }
         }
 
+        val dismissTransfer = {
+            showAirGapTransmitterDialog = false
+            airGapFrames = emptyList()
+        }
         AlertDialog(
-            onDismissRequest = {
-                currentBitmap?.recycle()
-                currentBitmap = null
-                showAirGapTransmitterDialog = false
-                airGapFrames = emptyList()
-            },
+            onDismissRequest = dismissTransfer,
             title = { Text("Air-Gap Fountain Transmitter") },
             text = {
                 Column(
@@ -1115,7 +767,7 @@ fun BackupExportScreen(
                         )
                         Spacer(modifier = Modifier.height(8.dp))
                         Text(
-                            text = "Frame ${activeFrameIndex + 1} of ${airGapFrames.size}",
+                            text = "Frame ${activeFrameIndex + 1} of ${frames.size}",
                             fontSize = 14.sp,
                             fontWeight = FontWeight.Bold,
                             color = KryptxCyan
@@ -1136,14 +788,7 @@ fun BackupExportScreen(
                 }
             },
             confirmButton = {
-                TextButton(
-                    onClick = {
-                        currentBitmap?.recycle()
-                        currentBitmap = null
-                        showAirGapTransmitterDialog = false
-                        airGapFrames = emptyList()
-                    }
-                ) {
+                TextButton(onClick = dismissTransfer) {
                     Text("Done", color = KryptxCyan)
                 }
             }
@@ -1208,7 +853,7 @@ fun BackupExportScreen(
             onDismissRequest = { showShamirSplitDialog = false },
             title = {
                 Text(
-                    text = "Split Emergency Recovery Key",
+                    text = "Create recovery cards",
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onSurface
                 )
@@ -1216,7 +861,7 @@ fun BackupExportScreen(
             text = {
                 Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
                     Text(
-                        text = "Shamir's Secret Sharing (SSS) splits your master vault recovery anchor across multiple printable cards. Any k shards can reconstruct the vault, but k-1 shards reveal mathematically zero information.",
+                        text = "Choose how many cards are needed to reconstruct your vault setup details. These cards cannot unlock the vault or replace an encrypted backup.",
                         fontSize = 13.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -1279,7 +924,7 @@ fun BackupExportScreen(
 
                     Spacer(modifier = Modifier.height(12.dp))
                     Text(
-                        text = "A multi-page PDF kit will be generated with dedicated tamper-evident shard cards, custody assignments, and individual shard QR codes.",
+                        text = "The PDF contains every card. Print it, store the cards separately and delete the file when finished.",
                         fontSize = 11.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -1287,40 +932,14 @@ fun BackupExportScreen(
             },
             confirmButton = {
                 KryptxPrimaryButton(
-                    text = "Generate Shard Kit (PDF)",
+                    text = "Save cards as PDF",
                     onClick = {
-                        scope.launch {
-                            try {
-                                val saltBase64 = app?.dbHelper?.getMetadata(com.kryptx.app.core.database.KryptxDatabaseHelper.KEY_SALT) ?: ""
-                                val kdfAlgo = app?.dbHelper?.getMetadata(com.kryptx.app.core.database.KryptxDatabaseHelper.KEY_KDF_ALGORITHM) ?: "argon2id"
-                                val activeVaultId = app?.vaultRepository?.getActiveVaultId() ?: "personal"
-                                val recoveryUri = "kryptx://recovery?vault=$activeVaultId&salt=$saltBase64&kdf=$kdfAlgo"
-                                val recoveryBytes = recoveryUri.toByteArray(Charsets.UTF_8)
-
-                                val tagBytes = ByteArray(8)
-                                val rawTag = activeVaultId.toByteArray(Charsets.UTF_8)
-                                System.arraycopy(rawTag, 0, tagBytes, 0, minOf(8, rawTag.size))
-
-                                val shares = com.kryptx.app.core.crypto.ShamirSecretSharing.split(
-                                    secret = recoveryBytes,
-                                    threshold = shamirThreshold,
-                                    totalShares = shamirTotalShares,
-                                    identifier = tagBytes
-                                )
-                                SecureMemory.wipe(recoveryBytes)
-
-                                val pdfFile = com.kryptx.app.core.generator.ShamirEmergencyKitGenerator.generateShamirKitPdf(
-                                    context = context,
-                                    shares = shares,
-                                    accountIdentifier = "$activeVaultId Vault"
-                                )
-                                pendingShamirPdfFile = pdfFile
-                                showShamirSplitDialog = false
-                                app?.sessionManager?.setPickerActive(true)
-                                saveShamirPdfLauncher.launch("kryptx-recovery-shards-$activeVaultId.pdf")
-                            } catch (e: Exception) {
-                                snackbarHostState.showSnackbar("Shamir split failed: ${e.message}")
-                            }
+                        if (app != null) {
+                            showShamirSplitDialog = false
+                            saveShamir(
+                                "Kryptx_Recovery_Cards.pdf",
+                                recoveryDocument(app, viewModel, shamirThreshold, shamirTotalShares)
+                            )
                         }
                     }
                 )
@@ -1334,11 +953,18 @@ fun BackupExportScreen(
     }
 
     if (showShamirRestoreDialog) {
+        var collectedShamirShares by remember { mutableStateOf<List<ShamirShare>>(emptyList()) }
+        var currentShardInput by remember { mutableStateOf("") }
+        var shamirShardError by remember { mutableStateOf<String?>(null) }
+        var shamirRestoreSuccessMessage by remember { mutableStateOf<String?>(null) }
+        DisposableEffect(Unit) {
+            onDispose { collectedShamirShares.forEach { SecureMemory.wipe(it.data) } }
+        }
         AlertDialog(
             onDismissRequest = { showShamirRestoreDialog = false },
             title = {
                 Text(
-                    text = "Reconstruct Secret from Shards",
+                    text = "Read recovery cards",
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onSurface
                 )
@@ -1346,7 +972,7 @@ fun BackupExportScreen(
             text = {
                 Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
                     Text(
-                        text = "Paste shard tokens (formatted as KSS1-...) from your recovery cards. Once the threshold is met, the recovery anchor will be mathematically reconstructed.",
+                        text = "Enter one KSS1 token at a time from the same set of cards.",
                         fontSize = 12.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -1377,7 +1003,7 @@ fun BackupExportScreen(
                         KryptxCard(backgroundColor = KryptxEmerald.copy(alpha = 0.15f)) {
                             Column {
                                 Text(
-                                    text = "Secret Successfully Reconstructed!",
+                                    text = "Setup details reconstructed",
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 13.sp,
                                     color = KryptxEmerald
@@ -1398,7 +1024,7 @@ fun BackupExportScreen(
                                 currentShardInput = it
                                 shamirShardError = null
                             },
-                            label = "Paste Shard String (KSS1-...)",
+                            label = "Enter card token (KSS1-...)",
                             modifier = Modifier.fillMaxWidth()
                         )
 
@@ -1418,9 +1044,9 @@ fun BackupExportScreen(
                         ) {
                             TextButton(
                                 onClick = {
-                                    val token = currentShardInput.trim()
+                                    val token = currentShardInput.filterNot { it.isWhitespace() }
                                     if (token.isEmpty()) {
-                                        shamirShardError = "Please enter a shard string"
+                                        shamirShardError = "Enter a card token"
                                         return@TextButton
                                     }
                                     val decoded = try {
@@ -1429,17 +1055,20 @@ fun BackupExportScreen(
                                         null
                                     }
                                     if (decoded == null) {
-                                        shamirShardError = "Invalid shard format or corrupt CRC32 checksum"
+                                        shamirShardError = "Invalid card token. Check the characters and try again."
                                         return@TextButton
                                     }
                                     if (collectedShamirShares.any { it.index == decoded.index }) {
+                                        SecureMemory.wipe(decoded.data)
                                         shamirShardError = "Shard #${decoded.index} is already added"
                                         return@TextButton
                                     }
                                     if (collectedShamirShares.isNotEmpty()) {
                                         val first = collectedShamirShares.first()
-                                        if (!first.identifier.contentEquals(decoded.identifier) || first.threshold != decoded.threshold) {
-                                            shamirShardError = "Shard does not match ID or threshold of previous shards"
+                                        if (!first.identifier.contentEquals(decoded.identifier) || first.threshold != decoded.threshold ||
+                                            first.totalShares != decoded.totalShares || first.data.size != decoded.data.size) {
+                                            SecureMemory.wipe(decoded.data)
+                                            shamirShardError = "Use cards from the same recovery kit."
                                             return@TextButton
                                         }
                                     }
@@ -1448,7 +1077,7 @@ fun BackupExportScreen(
                                     shamirShardError = null
                                 }
                             ) {
-                                Text("Add Shard")
+                                Text("Add card")
                             }
                         }
                     }
@@ -1459,13 +1088,10 @@ fun BackupExportScreen(
                 val canReconstruct = collectedShamirShares.size >= requiredThreshold && shamirRestoreSuccessMessage == null
                 if (canReconstruct) {
                     KryptxPrimaryButton(
-                        text = "Reconstruct Secret",
+                        text = "Reconstruct Token",
                         onClick = {
                             try {
-                                val secretBytes = com.kryptx.app.core.crypto.ShamirSecretSharing.combine(collectedShamirShares)
-                                val payload = String(secretBytes, Charsets.UTF_8)
-                                SecureMemory.wipe(secretBytes)
-                                shamirRestoreSuccessMessage = payload
+                                shamirRestoreSuccessMessage = viewModel.reconstructRecoveryPayloadFromShards(collectedShamirShares)
                             } catch (e: Exception) {
                                 shamirShardError = "Reconstruction error: ${e.message}"
                             }
@@ -1476,8 +1102,6 @@ fun BackupExportScreen(
                         text = "Done",
                         onClick = {
                             showShamirRestoreDialog = false
-                            shamirRestoreSuccessMessage = null
-                            collectedShamirShares = emptyList()
                         }
                     )
                 }
@@ -1485,8 +1109,6 @@ fun BackupExportScreen(
             dismissButton = {
                 TextButton(onClick = {
                     showShamirRestoreDialog = false
-                    shamirRestoreSuccessMessage = null
-                    collectedShamirShares = emptyList()
                 }) {
                     Text("Close")
                 }
@@ -1495,39 +1117,48 @@ fun BackupExportScreen(
     }
 }
 
-// ── SAF helpers ───────────────────────────────────────────────────────────────
-
-private fun writeToUri(context: Context, uri: Uri, bytes: ByteArray): Boolean {
-    return try {
-        context.contentResolver.openOutputStream(uri)?.use { stream ->
-            stream.write(bytes)
-            stream.flush()
-        }
-        true
-    } catch (_: Throwable) {
-        false
-    }
+private enum class ProtectedExport(val title: String, val description: String, val action: String) {
+    BACKUP("Set Export Passphrase", "You will need this passphrase to restore the backup.", "Export"),
+    HTML("Offline Web Vault Companion", "Use this passphrase to open the HTML vault in your browser.", "Export HTML"),
+    QR("Transmit via Animated QR", "Use this passphrase on the receiving device to open the transferred backup.", "Start Streaming")
 }
 
-private fun readFromUri(context: Context, uri: Uri, maxBytes: Int = 50 * 1024 * 1024): ByteArray? {
-    return try {
-        context.contentResolver.openInputStream(uri)?.use { stream ->
-            val buffer = java.io.ByteArrayOutputStream()
-            val chunk = ByteArray(8192)
-            var totalRead = 0
-            var bytesRead: Int
-            while (stream.read(chunk).also { bytesRead = it } != -1) {
-                totalRead += bytesRead
-                if (totalRead > maxBytes) {
-                    return null // Protect against huge files causing OOM
-                }
-                buffer.write(chunk, 0, bytesRead)
+@Composable
+private fun ExportPassphraseDialog(
+    type: ProtectedExport,
+    dismiss: () -> Unit,
+    confirm: (CharArray) -> Unit
+) {
+    var passphrase by remember(type) { mutableStateOf(CharArray(0)) }
+    DisposableEffect(type) { onDispose { SecureMemory.wipe(passphrase) } }
+    AlertDialog(
+        onDismissRequest = dismiss,
+        title = { Text(type.title) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Text(type.description, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(modifier = Modifier.height(12.dp))
+                SecureTextField(
+                    value = passphrase,
+                    onValueChange = {
+                        SecureMemory.wipe(passphrase)
+                        passphrase = it
+                    },
+                    label = "Export Passphrase",
+                    isPassword = true
+                )
             }
-            buffer.toByteArray()
-        }
-    } catch (_: Throwable) {
-        null
-    }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = passphrase.any { !it.isWhitespace() },
+                onClick = { confirm(passphrase.copyOf()) }
+            ) {
+                Text(type.action, fontWeight = FontWeight.Bold)
+            }
+        },
+        dismissButton = { TextButton(onClick = dismiss) { Text("Cancel") } }
+    )
 }
 
 private fun generateQrBitmap(content: String, size: Int): Bitmap? {

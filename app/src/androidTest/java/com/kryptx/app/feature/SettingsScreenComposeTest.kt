@@ -1,6 +1,7 @@
 package com.kryptx.app.feature
 
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
@@ -39,10 +40,10 @@ class SettingsScreenComposeTest {
         }
 
         composeTestRule.onNodeWithTag("settings_screen").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("settings_nav_security_center_and_biometrics").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("settings_nav_security_architecture_explained").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("settings_nav_backup_and_export").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("settings_nav_appearance_and_theme").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("settings_nav_security_center_and_biometrics").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("settings_nav_security_architecture_explained").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("settings_nav_backup_and_export").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("settings_nav_appearance_and_theme").performScrollTo().assertIsDisplayed()
     }
 
     @Test
@@ -60,10 +61,10 @@ class SettingsScreenComposeTest {
             )
         }
 
-        composeTestRule.onNodeWithTag("settings_nav_security_center_and_biometrics").performClick()
+        composeTestRule.onNodeWithTag("settings_nav_security_center_and_biometrics").performScrollTo().performClick()
         assertTrue("Security nav callback should fire", securityNavigated)
 
-        composeTestRule.onNodeWithTag("settings_nav_appearance_and_theme").performClick()
+        composeTestRule.onNodeWithTag("settings_nav_appearance_and_theme").performScrollTo().performClick()
         assertTrue("Appearance nav callback should fire", appearanceNavigated)
     }
 }

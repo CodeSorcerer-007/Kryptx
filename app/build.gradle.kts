@@ -195,6 +195,9 @@ android {
         jacocoVersion = libs.versions.jacoco.get()
     }
 
+    // Run the existing Compose screen scenarios on the JVM and on connected devices.
+    sourceSets.getByName("test").kotlin.directories.add("src/androidTest/java/com/kryptx/app/feature")
+
     testOptions {
         unitTests.isReturnDefaultValues = true
         unitTests.isIncludeAndroidResources = true
@@ -240,6 +243,14 @@ kotlin {
 
 jacoco {
     toolVersion = libs.versions.jacoco.get()
+}
+
+// Robolectric loads the app through a sandbox class loader without a code source.
+tasks.withType<Test>().configureEach {
+    extensions.configure<org.gradle.testing.jacoco.plugins.JacocoTaskExtension> {
+        isIncludeNoLocationClasses = true
+        excludes = listOf("jdk.internal.*")
+    }
 }
 
 dependencies {
@@ -304,7 +315,14 @@ dependencies {
     testImplementation(libs.roborazzi)
     testImplementation(libs.roborazzi.compose)
     testImplementation(libs.roborazzi.junit.rule)
+    testImplementation(libs.androidx.test.ext.junit)
     testImplementation(libs.robolectric)
+    // Robolectric's sandbox reads test class files. ASM 9.8 supports JDK 25 bytecode.
+    constraints {
+        testImplementation("org.ow2.asm:asm:9.8")
+        testImplementation("org.ow2.asm:asm-commons:9.8")
+        testImplementation("org.ow2.asm:asm-util:9.8")
+    }
     testImplementation(libs.androidx.compose.ui.test.junit4)
 
     // JNA for UniFFI
@@ -660,6 +678,16 @@ afterEvaluate {
     }
 }
 
+val coverageExcludes = listOf(
+    "**/R.class",
+    "**/R$*.class",
+    "**/BuildConfig.*",
+    "**/Manifest*.*",
+    "**/*Test*.*",
+    "android/**/*.*",
+    "**/ui/**"
+)
+
 tasks.register<JacocoReport>("jacocoTestReport") {
     group = "Reporting"
     description = "Generate Jacoco coverage reports for debug unit tests in app module"
@@ -669,21 +697,11 @@ tasks.register<JacocoReport>("jacocoTestReport") {
         html.required.set(true)
     }
 
-    val classExcludes = listOf(
-        "**/R.class",
-        "**/R$*.class",
-        "**/BuildConfig.*",
-        "**/Manifest*.*",
-        "**/*Test*.*",
-        "android/**/*.*",
-        "**/ui/**"
-    )
-
     val debugTree = fileTree("${layout.buildDirectory.get()}/intermediates/built_in_kotlinc/debug/compileDebugKotlin/classes") {
-        exclude(classExcludes)
+        exclude(coverageExcludes)
     }
     val fallbackTree = fileTree("${layout.buildDirectory.get()}/tmp/kotlin-classes/debug") {
-        exclude(classExcludes)
+        exclude(coverageExcludes)
     }
     val mainSrc = "${project.projectDir}/src/main/java"
 
@@ -702,34 +720,11 @@ tasks.register<JacocoCoverageVerification>("jacocoTestCoverageVerification") {
     description = "Verify code coverage threshold for debug unit tests"
     dependsOn("jacocoTestReport")
 
-    val classExcludes = listOf(
-        "**/R.class",
-        "**/R$*.class",
-        "**/BuildConfig.*",
-        "**/Manifest*.*",
-        "**/*Test*.*",
-        "android/**/*.*",
-        "**/ui/**",
-        "**/components/**",
-        "**/generated/**"
-    )
-
-    val debugTree = fileTree("${layout.buildDirectory.get()}/intermediates/built_in_kotlinc/debug/compileDebugKotlin/classes") {
-        exclude(classExcludes)
-    }
-    val fallbackTree = fileTree("${layout.buildDirectory.get()}/tmp/kotlin-classes/debug") {
-        exclude(classExcludes)
-    }
-    val mainSrc = "${project.projectDir}/src/main/java"
-
-    sourceDirectories.setFrom(files(mainSrc))
-    classDirectories.setFrom(files(debugTree, fallbackTree))
-    executionData.setFrom(fileTree(layout.buildDirectory.get()) {
-        include(
-            "outputs/unit_test_code_coverage/debugUnitTest/testDebugUnitTest.exec",
-            "jacoco/testDebugUnitTest.exec"
-        )
-    })
+    // Use the same classes and execution data as the report that explains this gate.
+    val report = tasks.named<JacocoReport>("jacocoTestReport")
+    sourceDirectories.setFrom(report.map { it.sourceDirectories })
+    classDirectories.setFrom(report.map { it.classDirectories })
+    executionData.setFrom(report.map { it.executionData })
 
     violationRules {
         rule {
@@ -763,25 +758,13 @@ tasks.register<JacocoReport>("aggregatedCoverageReport") {
         html.outputLocation.set(file("${layout.buildDirectory.get()}/reports/jacoco/aggregatedReport/html"))
     }
 
-    val classExcludes = listOf(
-        "**/R.class",
-        "**/R$*.class",
-        "**/BuildConfig.*",
-        "**/Manifest*.*",
-        "**/*Test*.*",
-        "android/**/*.*",
-        "**/ui/**",
-        "**/components/**",
-        "**/generated/**"
-    )
-
     val classFiles = files(allProjects.map { p ->
         fileTree("${p.layout.buildDirectory.get()}/intermediates/built_in_kotlinc/debug/compileDebugKotlin/classes") {
-            exclude(classExcludes)
+            exclude(coverageExcludes)
         }
     } + allProjects.map { p ->
         fileTree("${p.layout.buildDirectory.get()}/tmp/kotlin-classes/debug") {
-            exclude(classExcludes)
+            exclude(coverageExcludes)
         }
     })
 

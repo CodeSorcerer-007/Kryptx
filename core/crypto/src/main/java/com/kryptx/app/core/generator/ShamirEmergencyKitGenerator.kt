@@ -1,6 +1,5 @@
 package com.kryptx.app.core.generator
 
-import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Paint
@@ -9,17 +8,14 @@ import android.graphics.pdf.PdfDocument
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.qrcode.QRCodeWriter
 import com.kryptx.app.core.crypto.ShamirShare
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
-import java.io.File
-import java.io.FileOutputStream
+import java.io.OutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
 /**
  * Generates an offline, printable multi-page Distributed Recovery Shards PDF.
- * Implements SLIP-0039 / SSS compliant distributed custody cards for physical safe keeping.
+ * Prints Kryptx KSS1 shares of the recovery parameters, not the vault contents.
  */
 object ShamirEmergencyKitGenerator {
 
@@ -40,14 +36,13 @@ object ShamirEmergencyKitGenerator {
     private const val COLOR_WARN_BODY = 0xFF742A2A.toInt()
     private const val COLOR_HINT = 0xFFA0AEC0.toInt()
 
-    suspend fun generateShamirKitPdf(
-        context: Context,
+    fun generateShamirKitPdf(
+        output: OutputStream,
         shares: List<ShamirShare>,
         accountIdentifier: String = "Personal Primary Vault",
-        encryptionSpec: String = "SLIP-0039 / SSS Threshold Scheme (GF(256))"
-    ): File = withContext(Dispatchers.IO) {
+        encryptionSpec: String = "Kryptx KSS1"
+    ) = writePdf(output) { pdfDocument ->
         require(shares.isNotEmpty()) { "Shares list cannot be empty" }
-        val pdfDocument = PdfDocument()
 
         val dateFormat = SimpleDateFormat("MMMM dd, yyyy 'at' HH:mm z", Locale.getDefault())
         val dateString = dateFormat.format(Date())
@@ -79,7 +74,7 @@ object ShamirEmergencyKitGenerator {
             paint.color = COLOR_CYAN
             paint.textSize = 10f
             paint.isFakeBoldText = false
-            canvas.drawText("SLIP-0039 / SSS THRESHOLD CARD • CARD ${share.index} OF ${share.totalShares}", 40f, 65f, paint)
+            canvas.drawText("KRYPTX KSS1 • CARD ${share.index} OF ${share.totalShares}", 40f, 65f, paint)
 
             // Intro text
             paint.color = COLOR_TEXT_DARK
@@ -88,7 +83,7 @@ object ShamirEmergencyKitGenerator {
             canvas.drawText(introText, 40f, 125f, paint)
 
             paint.color = COLOR_TEXT_MUTED
-            val ruleText = "Threshold Rule: Any ${share.threshold} of ${share.totalShares} shards must be combined to reconstruct vault access."
+            val ruleText = "Combine any ${share.threshold} of these ${share.totalShares} cards to read the vault setup details."
             canvas.drawText(ruleText, 40f, 142f, paint)
 
             // Custody & Parameters Box
@@ -168,9 +163,9 @@ object ShamirEmergencyKitGenerator {
             paint.textSize = 10f
             paint.isFakeBoldText = false
             val startX = 220f
-            canvas.drawText("• Scan with Kryptx to register this shard during recovery.", startX, 420f, paint)
-            canvas.drawText("• This shard by itself contains zero readable master data.", startX, 445f, paint)
-            canvas.drawText("• Mathematical recovery succeeds when ${share.threshold} shards are scanned.", startX, 470f, paint)
+            canvas.drawText("• Choose Read cards in Kryptx and enter this token.", startX, 420f, paint)
+            canvas.drawText("• These cards contain setup details only.", startX, 445f, paint)
+            canvas.drawText("• Use ${share.threshold} cards from the same set.", startX, 470f, paint)
             canvas.drawText("• Keep this card in an isolated physical location.", startX, 495f, paint)
 
             // Monospaced text block for manual entry
@@ -191,7 +186,16 @@ object ShamirEmergencyKitGenerator {
             paint.color = COLOR_PURPLE
             paint.textSize = 8.5f
             paint.isFakeBoldText = false
-            canvas.drawText(encodedShareString, 55f, 620f, paint)
+            // A KSS1 token usually spans several lines. Fit the entire token inside the card.
+            paint.typeface = android.graphics.Typeface.MONOSPACE
+            val columns = ((PAGE_WIDTH - 110f) / paint.measureText("0")).toInt()
+            val lines = encodedShareString.chunked(columns)
+            val lineHeight = minOf(10f, 44f / lines.size)
+            paint.textSize = minOf(paint.textSize, lineHeight * 0.8f)
+            lines.forEachIndexed { index, line ->
+                canvas.drawText(line, 55f, 600f + (index + 1) * lineHeight, paint)
+            }
+            paint.typeface = android.graphics.Typeface.DEFAULT
 
             // Critical Security Notice
             val warningBox = RectF(40f, 670f, (PAGE_WIDTH - 40).toFloat(), 770f)
@@ -211,38 +215,19 @@ object ShamirEmergencyKitGenerator {
             paint.color = COLOR_WARN_BODY
             paint.textSize = 9.5f
             paint.isFakeBoldText = false
-            canvas.drawText("1. Separation of Concerns: Never store all ${share.totalShares} shard cards in the same physical location.", 60f, 715f, paint)
-            canvas.drawText("2. Zero Single Point of Failure: Even if an attacker steals this card, your vault remains secure.", 60f, 735f, paint)
-            canvas.drawText("3. Reassembly: Bring any ${share.threshold} shards together in Kryptx to completely restore master access.", 60f, 755f, paint)
+            canvas.drawText("1. Store the cards in separate, secure places.", 60f, 715f, paint)
+            canvas.drawText("2. Keep a separate encrypted backup of your vault and remember its passphrase.", 60f, 735f, paint)
+            canvas.drawText("3. These cards cannot replace a backup or reset your password.", 60f, 755f, paint)
 
             // Footer
             paint.color = COLOR_HINT
             paint.textSize = 9f
             paint.textAlign = Paint.Align.CENTER
-            canvas.drawText("Kryptx Sovereign Cryptographic Fortress • Shamir SLIP-0039 Engine", (PAGE_WIDTH / 2).toFloat(), 805f, paint)
+            canvas.drawText("Kryptx • KSS1 recovery parameters", (PAGE_WIDTH / 2).toFloat(), 805f, paint)
 
             pdfDocument.finishPage(page)
         }
 
-        try {
-            context.cacheDir.listFiles()?.forEach { file ->
-                if (file.name.startsWith("Kryptx_Shamir_Shards_") && file.name.endsWith(".pdf")) {
-                    file.delete()
-                }
-            }
-        } catch (_: Throwable) {}
-
-        val outputFile = File(context.cacheDir, "Kryptx_Shamir_Shards_${System.currentTimeMillis()}.pdf")
-        try {
-            FileOutputStream(outputFile).use { out ->
-                pdfDocument.writeTo(out)
-            }
-        } finally {
-            try {
-                pdfDocument.close()
-            } catch (_: Exception) {}
-        }
-        outputFile
     }
 
     private fun generateQrBitmap(content: String, size: Int): Bitmap? {

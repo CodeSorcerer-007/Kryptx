@@ -8,16 +8,7 @@ import com.kryptx.app.core.model.VaultItem
 import java.security.SecureRandom
 import java.util.concurrent.ConcurrentLinkedQueue
 
-/**
- * Enterprise In-Memory Encrypted Staging for Autofill Credentials.
- *
- * When Autofill receives a SaveRequest while the vault is locked, credentials must be staged
- * without exposing plaintext secrets (passwords, notes, PINs) in JVM heap objects.
- *
- * This manager encrypts sensitive fields using an ephemeral AES-256-GCM staging key pinned in memory
- * via [SecureMemory.allocateSecureBuffer]. When the user unlocks the vault, the staged credential is
- * decrypted and immediately zeroized as it transitions into the encrypted database.
- */
+/** Keeps password and notes encrypted in the pending queue while the vault is locked. */
 object AutofillStagingManager {
 
     private val random = SecureRandom()
@@ -54,37 +45,19 @@ object AutofillStagingManager {
         val lastUsedAt: Long
     ) {
         fun toVaultItem(): VaultItem {
-            val key = getStagingKey()
-            val decryptedPassword = try {
-                encryptedPassword?.let { ct ->
-                    try {
-                        val pt = CryptoEngine.decrypt(ct, key)
-                        val s = String(pt, Charsets.UTF_8)
-                        SecureMemory.wipe(pt)
-                        s
-                    } catch (e: Exception) {
-                        SecurityLogger.error("AutofillStagingManager", "Failed to decrypt staged password", e)
-                        ""
+            fun decode(ciphertext: ByteArray?): String {
+                if (ciphertext == null) return ""
+                val key = getStagingKey()
+                try {
+                    val bytes = CryptoEngine.decrypt(ciphertext, key)
+                    return try {
+                        String(bytes, Charsets.UTF_8)
+                    } finally {
+                        SecureMemory.wipe(bytes)
                     }
-                } ?: ""
-            } finally {
-                SecureMemory.wipe(key)
-            }
-
-            val keyNotes = getStagingKey()
-            val decryptedNotes = try {
-                encryptedNotes?.let { ct ->
-                    try {
-                        val pt = CryptoEngine.decrypt(ct, keyNotes)
-                        val s = String(pt, Charsets.UTF_8)
-                        SecureMemory.wipe(pt)
-                        s
-                    } catch (e: Exception) {
-                        ""
-                    }
-                } ?: ""
-            } finally {
-                SecureMemory.wipe(keyNotes)
+                } finally {
+                    SecureMemory.wipe(key)
+                }
             }
 
             return VaultItem(
@@ -92,9 +65,9 @@ object AutofillStagingManager {
                 type = type,
                 title = title,
                 username = username,
-                password = decryptedPassword,
+                password = decode(encryptedPassword),
                 website = website,
-                notes = decryptedNotes,
+                notes = decode(encryptedNotes),
                 customFields = customFields,
                 isFavorite = isFavorite,
                 createdAt = createdAt,
@@ -112,28 +85,16 @@ object AutofillStagingManager {
     private val queue = ConcurrentLinkedQueue<EncryptedStagedItem>()
 
     fun stage(item: VaultItem) {
-        val key = getStagingKey()
-        val encPassword = try {
-            if (item.password.isNotEmpty()) {
-                val pt = item.password.toByteArray(Charsets.UTF_8)
-                val ct = CryptoEngine.encrypt(pt, key)
-                SecureMemory.wipe(pt)
-                ct
-            } else null
-        } finally {
-            SecureMemory.wipe(key)
-        }
-
-        val keyNotes = getStagingKey()
-        val encNotes = try {
-            if (item.notes.isNotEmpty()) {
-                val pt = item.notes.toByteArray(Charsets.UTF_8)
-                val ct = CryptoEngine.encrypt(pt, keyNotes)
-                SecureMemory.wipe(pt)
-                ct
-            } else null
-        } finally {
-            SecureMemory.wipe(keyNotes)
+        fun encode(value: String): ByteArray? {
+            if (value.isEmpty()) return null
+            val key = getStagingKey()
+            val bytes = value.toByteArray(Charsets.UTF_8)
+            return try {
+                CryptoEngine.encrypt(bytes, key)
+            } finally {
+                SecureMemory.wipe(bytes)
+                SecureMemory.wipe(key)
+            }
         }
 
         queue.offer(
@@ -142,9 +103,9 @@ object AutofillStagingManager {
                 type = item.type,
                 title = item.title,
                 username = item.username,
-                encryptedPassword = encPassword,
+                encryptedPassword = encode(item.password),
                 website = item.website,
-                encryptedNotes = encNotes,
+                encryptedNotes = encode(item.notes),
                 customFields = item.customFields,
                 isFavorite = item.isFavorite,
                 createdAt = item.createdAt,
@@ -152,14 +113,20 @@ object AutofillStagingManager {
                 lastUsedAt = item.lastUsedAt
             )
         )
-        SecurityLogger.info("AutofillStagingManager", "Staged encrypted credential for '${item.title}' in memory")
     }
 
     fun pollNext(): VaultItem? {
-        val staged = queue.poll() ?: return null
-        val item = staged.toVaultItem()
-        staged.wipe()
-        return item
+        while (true) {
+            val staged = queue.poll() ?: return null
+            try {
+                return staged.toVaultItem()
+            } catch (e: Exception) {
+                // Never turn an unreadable entry into an empty password update.
+                SecurityLogger.error("AutofillStagingManager", "Unable to read pending login", e)
+            } finally {
+                staged.wipe()
+            }
+        }
     }
 
     fun hasPending(): Boolean = !queue.isEmpty()

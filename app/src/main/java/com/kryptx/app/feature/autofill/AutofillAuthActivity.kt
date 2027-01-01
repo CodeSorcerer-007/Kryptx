@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
+import android.service.autofill.Dataset
 import android.view.autofill.AutofillId
 import android.view.autofill.AutofillManager
 import android.view.autofill.AutofillValue
@@ -11,6 +12,7 @@ import android.widget.RemoteViews
 import android.widget.Toast
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.viewModels
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -24,10 +26,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -49,7 +51,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -63,8 +64,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
-import android.service.autofill.Dataset
 import com.kryptx.app.KryptxApplication
 import com.kryptx.app.core.crypto.SecureMemory
 import com.kryptx.app.core.designsystem.components.KryptxHaptics
@@ -80,6 +81,7 @@ import com.kryptx.app.core.model.ItemType
 import com.kryptx.app.core.model.KryptxResult
 import com.kryptx.app.core.model.VaultItem
 import com.kryptx.app.core.security.SecurityLogger
+import com.kryptx.app.core.util.AuthLaunchState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -102,6 +104,8 @@ class AutofillAuthActivity : FragmentActivity() {
         const val EXTRA_PASSWORD_ID = "com.kryptx.autofill.PASSWORD_ID"
     }
 
+    private val launchState by viewModels<AuthLaunchState>()
+
     private var targetDomain: String? = null
     private var targetPackage: String? = null
     private var usernameFieldId: AutofillId? = null
@@ -119,25 +123,19 @@ class AutofillAuthActivity : FragmentActivity() {
 
         // Security: Validate that this activity was launched by KryptxAutofillService or Android Autofill subsystem.
         val authToken = intent.getStringExtra(EXTRA_AUTH_TOKEN)
-        val hasSystemAssistStructure = intent.hasExtra(AutofillManager.EXTRA_ASSIST_STRUCTURE) ||
-            intent.hasExtra(AutofillManager.EXTRA_CLIENT_STATE)
-        val isValidToken = AutofillAuthTokenManager.validateAndConsumeToken(authToken)
+        val isValidToken = launchState.authorize { AutofillAuthTokenManager.validateAndConsumeToken(authToken) }
 
-        if (!isValidToken && !hasSystemAssistStructure) {
+        if (!isValidToken) {
             SecurityLogger.warn(
                 "AutofillAuthActivity",
-                "Unauthorized launch attempt without valid auth token or system structure. Finishing."
+                "Unauthorized launch attempt without valid auth token. Finishing."
             )
             setResult(Activity.RESULT_CANCELED)
             finish()
             return
         }
 
-        val hasValidIntent = intent.hasExtra(EXTRA_WEB_DOMAIN) ||
-            intent.hasExtra(EXTRA_PACKAGE_NAME) ||
-            intent.hasExtra(EXTRA_USERNAME_ID) ||
-            intent.hasExtra(EXTRA_PASSWORD_ID) ||
-            hasSystemAssistStructure
+        val hasValidIntent = intent.hasExtra(EXTRA_USERNAME_ID) || intent.hasExtra(EXTRA_PASSWORD_ID)
         if (!hasValidIntent) {
             SecurityLogger.warn(
                 "AutofillAuthActivity",
@@ -212,6 +210,10 @@ class AutofillAuthActivity : FragmentActivity() {
             finish()
             return
         }
+        if (!app.sessionManager.isUnlocked.value || item.isDeleted) {
+            cancelAndFinish()
+            return
+        }
         val datasetBuilder = Dataset.Builder()
         var hasValue = false
 
@@ -234,26 +236,11 @@ class AutofillAuthActivity : FragmentActivity() {
             hasValue = true
         }
 
-        // Single-field or fallback autofill: fill either password or username into whichever ID is present
-        if (!hasValue) {
-            val fallbackId = pId ?: uId
-            if (fallbackId != null) {
-                val fillText = item.password.ifBlank { item.username }
-                if (fillText.isNotBlank()) {
-                    val presentation = RemoteViews(packageName, android.R.layout.simple_list_item_1).apply {
-                        setTextViewText(android.R.id.text1, if (item.password.isNotBlank()) "••••••••" else item.username)
-                    }
-                    datasetBuilder.setValue(fallbackId, AutofillValue.forText(fillText), presentation)
-                    hasValue = true
-                }
-            }
-        }
-
         if (hasValue) {
             val replyIntent = Intent().apply {
                 putExtra(AutofillManager.EXTRA_AUTHENTICATION_RESULT, datasetBuilder.build())
             }
-            app.activityLogManager.logEvent("Autofill", "Filled credentials for ${item.title}")
+            app.activityLogManager.logEvent("Autofill", "Filled credentials")
             setResult(Activity.RESULT_OK, replyIntent)
         } else {
             setResult(Activity.RESULT_CANCELED)
@@ -357,7 +344,7 @@ class AutofillAuthActivity : FragmentActivity() {
         var errorMessage by remember { mutableStateOf<String?>(null) }
         var isLoading by remember { mutableStateOf(false) }
 
-        var allItems by remember { mutableStateOf<List<VaultItem>>(emptyList()) }
+        var allItems by remember(isUnlocked) { mutableStateOf<List<VaultItem>>(emptyList()) }
 
         // Trigger biometrics on initial launch if locked and configured and not locked out
         LaunchedEffect(isUnlocked, lockoutSeconds) {
@@ -380,7 +367,7 @@ class AutofillAuthActivity : FragmentActivity() {
         }
 
         val matchedItems = remember(allItems, targetDomain, targetPackage, searchQuery) {
-            val loginItems = allItems.filter { it.type == ItemType.LOGIN || it.type == ItemType.PASSKEY }
+            val loginItems = allItems.filter { !it.isDeleted && (it.type == ItemType.LOGIN || it.type == ItemType.PASSKEY) }
             if (searchQuery.isNotBlank()) {
                 val q = searchQuery.lowercase().trim()
                 loginItems.filter {

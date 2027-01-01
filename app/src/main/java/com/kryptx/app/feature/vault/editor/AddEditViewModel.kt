@@ -248,6 +248,7 @@ class AddEditViewModel(
      * - Emits [SaveResult.Error] with a user-facing message
      */
     fun confirmSave(context: Context) {
+        if (_saveResult.value == SaveResult.Saving) return
         val state = _editorState.value ?: run {
             _saveResult.value = SaveResult.Error("Editor not initialised")
             return
@@ -273,7 +274,7 @@ class AddEditViewModel(
                     }
                     _deletedAttachments.clear()
                     _newAttachments.clear()
-                    activityLogManager.logEvent("Security", "Saved item '${item.title}'")
+                    activityLogManager.logEvent("Security", "Saved vault item")
                     _saveResult.value = SaveResult.Saved
                 }
                 is KryptxResult.Error -> {

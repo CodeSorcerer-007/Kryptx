@@ -44,24 +44,11 @@ jobs:
       - name: Run Unit Tests Across All Modules
         run: ./gradlew testDebugUnitTest --no-daemon --stacktrace
 
-      - name: Verify Test Count (715 Expected)
+      - name: Verify JVM test counts and documentation
+        shell: pwsh
         run: |
-          echo "Verifying test count across all modules..."
-          TOTAL=0
-          for module in app core/crypto core/database core/model core/security; do
-            if [ -d "$module/build/test-results/testDebugUnitTest" ]; then
-              COUNT=$(grep -h 'tests="[0-9]*"' $module/build/test-results/testDebugUnitTest/TEST-*.xml 2>/dev/null | sed 's/.*tests="\([0-9]*\)".*/\1/' | awk '{s+=$1} END {print s}')
-              echo "  $module: $COUNT tests"
-              TOTAL=$((TOTAL + COUNT))
-            fi
-          done
-          echo ""
-          echo "GRAND TOTAL: $TOTAL tests"
-          if [ "$TOTAL" -lt 700 ]; then
-            echo "ERROR: Expected at least 700 tests, found $TOTAL"
-            exit 1
-          fi
-          echo "✓ Test count verified: $TOTAL tests"
+          ./scripts/verify-test-counts.ps1
+          ./scripts/validate-documentation.ps1
 
       - name: Roborazzi Screenshot Regression in CI
         continue-on-error: true
@@ -95,32 +82,25 @@ jobs:
           name: lint-report
           path: app/build/reports/lint-results-debug.html
 
-      - name: Zero-Network Hard Security Check
+      - name: Check merged manifest for network permissions
         run: |
-          echo "Auditing manifest for forbidden network permissions..."
-          if grep -q "android.permission.INTERNET" app/src/main/AndroidManifest.xml; then
-            echo "ERROR: android.permission.INTERNET detected in AndroidManifest.xml!"
+          ./gradlew :app:processDebugMainManifest --no-daemon
+          manifest=app/build/intermediates/merged_manifest/debug/processDebugMainManifest/AndroidManifest.xml
+          test -s "$manifest"
+          if grep -E 'android\.permission\.(INTERNET|ACCESS_NETWORK_STATE|ACCESS_WIFI_STATE)' "$manifest"; then
+            echo "Forbidden network permission in merged debug manifest"
             exit 1
           fi
-          if grep -q "android.permission.ACCESS_NETWORK_STATE" app/src/main/AndroidManifest.xml; then
-            echo "ERROR: android.permission.ACCESS_NETWORK_STATE detected in AndroidManifest.xml!"
-            exit 1
-          fi
-          if grep -q "android.permission.ACCESS_WIFI_STATE" app/src/main/AndroidManifest.xml; then
-            echo "ERROR: android.permission.ACCESS_WIFI_STATE detected in AndroidManifest.xml!"
-            exit 1
-          fi
-          echo "Zero-Network verification passed: 0 network permissions present."
 
       - name: Generate Coverage Report & Verify Threshold (70% Hard Gate)
-        run: ./gradlew :app:jacocoTestReport :app:jacocoTestCoverageVerification --no-daemon
+        run: ./gradlew :app:aggregatedCoverageReport :app:jacocoTestCoverageVerification --no-daemon
 
       - name: Upload Coverage Report
         uses: actions/upload-artifact@v4
         if: always()
         with:
           name: coverage-report
-          path: app/build/reports/jacoco/jacocoTestReport/
+          path: app/build/reports/jacoco/
 
   build:
     name: Build Debug APK

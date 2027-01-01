@@ -112,7 +112,8 @@ object VaultExporter {
     }
 
     private fun escapeCsv(value: String): String {
-        if (value.contains(",") || value.contains("\"") || value.contains("\n") || value.contains("\r")) {
+        if (value.firstOrNull()?.isWhitespace() == true || value.lastOrNull()?.isWhitespace() == true ||
+            value.contains(",") || value.contains("\"") || value.contains("\n") || value.contains("\r")) {
             return "\"${value.replace("\"", "\"\"")}\""
         }
         return value

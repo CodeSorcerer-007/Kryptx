@@ -1,8 +1,5 @@
 package com.kryptx.app.feature.onboarding
 
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.slideInVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -15,7 +12,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
@@ -39,7 +39,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -48,14 +47,13 @@ import androidx.compose.ui.unit.sp
 import com.kryptx.app.core.designsystem.components.KryptxLogo
 import com.kryptx.app.core.designsystem.components.KryptxPrimaryButton
 import com.kryptx.app.core.designsystem.components.atmosphericTopGlow
-import com.kryptx.app.core.designsystem.theme.KryptxBlue
+import com.kryptx.app.core.designsystem.theme.KryptxDeepBlue
 import kotlinx.coroutines.launch
 
 data class OnboardingPageData(
     val title: String,
     val description: String,
-    val icon: ImageVector,
-    val accentColor: Color
+    val icon: ImageVector
 )
 
 @Composable
@@ -65,28 +63,24 @@ fun OnboardingScreen(
 ) {
     val pages = listOf(
         OnboardingPageData(
-            title = "Your Passwords Stay Yours",
-            description = "Everything stays encrypted right on this device. No clouds, no tracking, and zero leaks. Your data never leaves your hands.",
-            icon = Icons.Default.Shield,
-            accentColor = KryptxBlue
+            title = "Your vault stays on this device",
+            description = "Kryptx stores your passwords locally. Save an encrypted backup before you change or reset your phone.",
+            icon = Icons.Default.Shield
         ),
         OnboardingPageData(
-            title = "Unlock in a Flash",
-            description = "Sign into your vault with a single touch of your fingerprint or face, protected by Android hardware-grade chip security.",
-            icon = Icons.Default.Fingerprint,
-            accentColor = KryptxBlue
+            title = "Unlock with biometrics",
+            description = "On supported devices, you can use your fingerprint or face to unlock faster. Keep your master password safe.",
+            icon = Icons.Default.Fingerprint
         ),
         OnboardingPageData(
-            title = "All-in-One 2FA Codes",
-            description = "Generate 2-step verification codes with live countdown timers and 1-tap copy — no need for a separate authenticator app.",
-            icon = Icons.Default.Key,
-            accentColor = KryptxBlue
+            title = "Verification codes",
+            description = "Add an account’s setup key or scan its QR code to generate sign-in codes offline.",
+            icon = Icons.Default.Key
         ),
         OnboardingPageData(
-            title = "Seamless 1-Tap Auto-Fill",
-            description = "Log into websites and apps effortlessly. Kryptx safely fills and remembers your credentials as you browse.",
-            icon = Icons.Default.Password,
-            accentColor = KryptxBlue
+            title = "Fill logins with Android",
+            description = "Choose Kryptx as your autofill service to fill saved logins in supported apps and browsers. You can do this later.",
+            icon = Icons.Default.Password
         )
     )
 
@@ -103,34 +97,10 @@ fun OnboardingScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(paddingValues)
-                .statusBarsPadding()
-                .padding(horizontal = 24.dp, vertical = 20.dp),
+                .padding(horizontal = 24.dp, vertical = 12.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.SpaceBetween
         ) {
-            // Brand Header with official logo
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier.padding(top = 20.dp)
-            ) {
-                KryptxLogo(size = 88.dp, showGlow = true)
-                Spacer(modifier = Modifier.height(14.dp))
-                Text(
-                    text = "K R Y P T X",
-                    fontSize = 24.sp,
-                    fontWeight = FontWeight.Black,
-                    letterSpacing = 4.sp,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                Text(
-                    text = "FLAGSHIP NATIVE VAULT",
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 2.sp,
-                    color = KryptxBlue
-                )
-            }
-
             // Pager
             HorizontalPager(
                 state = pagerState,
@@ -143,10 +113,19 @@ fun OnboardingScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
+                        .verticalScroll(rememberScrollState())
                         .padding(horizontal = 4.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center
                 ) {
+                    KryptxLogo(size = 72.dp, showGlow = true)
+                    Text(
+                        text = "Kryptx",
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Spacer(modifier = Modifier.height(24.dp))
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -163,21 +142,21 @@ fun OnboardingScreen(
                                 modifier = Modifier
                                     .size(64.dp)
                                     .clip(CircleShape)
-                                    .background(KryptxBlue.copy(alpha = 0.15f))
-                                    .border(1.dp, KryptxBlue.copy(alpha = 0.35f), CircleShape),
+                                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.15f))
+                                    .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f), CircleShape),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
                                     imageVector = page.icon,
                                     contentDescription = null,
-                                    tint = KryptxBlue,
+                                    tint = MaterialTheme.colorScheme.primary,
                                     modifier = Modifier.size(32.dp)
                                 )
                             }
                             Spacer(modifier = Modifier.height(18.dp))
                             Text(
                                 text = page.title,
-                                fontSize = 19.sp,
+                                style = MaterialTheme.typography.titleLarge,
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.onSurface,
                                 textAlign = TextAlign.Center
@@ -185,10 +164,9 @@ fun OnboardingScreen(
                             Spacer(modifier = Modifier.height(10.dp))
                             Text(
                                 text = page.description,
-                                fontSize = 13.sp,
+                                style = MaterialTheme.typography.bodyLarge,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                textAlign = TextAlign.Center,
-                                lineHeight = 19.sp
+                                textAlign = TextAlign.Center
                             )
                         }
                     }
@@ -202,7 +180,9 @@ fun OnboardingScreen(
             ) {
                 Row(
                     horizontalArrangement = Arrangement.Center,
-                    modifier = Modifier.padding(bottom = 20.dp)
+                    modifier = Modifier.padding(bottom = 16.dp).semantics {
+                        stateDescription = "Page ${pagerState.currentPage + 1} of ${pages.size}"
+                    }
                 ) {
                     repeat(pages.size) { index ->
                         val isSelected = pagerState.currentPage == index
@@ -213,16 +193,16 @@ fun OnboardingScreen(
                                 .width(if (isSelected) 24.dp else 6.dp)
                                 .clip(CircleShape)
                                 .background(
-                                    if (isSelected) KryptxBlue else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.25f)
+                                    if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.25f)
                                 )
                         )
                     }
                 }
 
                 KryptxPrimaryButton(
-                    text = if (pagerState.currentPage == pages.size - 1) "Set Up Device & Vault" else "Continue",
-                    containerColor = KryptxBlue,
-                    contentColor = Color.White,
+                    text = if (pagerState.currentPage == pages.size - 1) "Start setup" else "Continue",
+                    containerColor = KryptxDeepBlue,
+                    enabled = !pagerState.isScrollInProgress,
                     onClick = {
                         if (pagerState.currentPage < pages.size - 1) {
                             coroutineScope.launch {
@@ -238,10 +218,10 @@ fun OnboardingScreen(
                 var showExplainerSheet by remember { mutableStateOf(false) }
                 androidx.compose.material3.TextButton(onClick = { showExplainerSheet = true }) {
                     Text(
-                        text = "Why zero-network? Learn how you're protected →",
-                        fontSize = 12.sp,
+                        text = "How offline storage works",
+                        fontSize = 14.sp,
                         fontWeight = FontWeight.SemiBold,
-                        color = KryptxBlue
+                        color = MaterialTheme.colorScheme.primary
                     )
                 }
 

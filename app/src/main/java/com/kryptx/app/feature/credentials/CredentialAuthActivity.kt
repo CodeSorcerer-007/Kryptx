@@ -6,6 +6,7 @@ import android.os.Build
 import android.os.Bundle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.viewModels
 import androidx.annotation.RequiresApi
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
@@ -46,7 +47,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -59,6 +59,7 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import com.kryptx.app.KryptxApplication
 import com.kryptx.app.core.crypto.PasskeyEngine
@@ -77,13 +78,34 @@ import com.kryptx.app.core.model.KryptxResult
 import com.kryptx.app.core.model.VaultItem
 import com.kryptx.app.core.security.DomainMatcher
 import com.kryptx.app.core.security.SecurityLogger
+import com.kryptx.app.core.util.AuthLaunchState
 import com.kryptx.app.feature.credentials.components.CredentialItemCard
+import java.util.Base64
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
-import java.util.Base64
+
+/** Create a new login only for a complete Android password request. */
+internal fun requestedLogin(
+    origin: String?,
+    packageName: String?,
+    username: String?,
+    password: String?
+): VaultItem? {
+    if (username.isNullOrBlank() || password.isNullOrEmpty()) return null
+    val host = DomainMatcher.normalizeHost(origin)
+    val title = host.ifBlank { packageName.orEmpty() }
+    if (title.isBlank()) return null
+    return VaultItem(
+        title = title,
+        type = ItemType.LOGIN,
+        website = origin.orEmpty(),
+        username = username,
+        password = password
+    )
+}
 
 /**
  * Sovereign Credential Authentication & Confirmation Activity for Android 14+ Credential Manager.
@@ -93,6 +115,8 @@ import java.util.Base64
  */
 @RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
 class CredentialAuthActivity : FragmentActivity() {
+
+    private val launchState by viewModels<AuthLaunchState>()
 
     private var targetOrigin: String? = null
     private var targetPackage: String? = null
@@ -113,7 +137,7 @@ class CredentialAuthActivity : FragmentActivity() {
         enableEdgeToEdge()
 
         val authToken = intent.getStringExtra(CredentialConstants.EXTRA_AUTH_TOKEN)
-        val isValidToken = CredentialAuthTokenManager.validateAndConsumeToken(authToken)
+        val isValidToken = launchState.authorize { CredentialAuthTokenManager.validateAndConsumeToken(authToken) }
         if (!isValidToken) {
             SecurityLogger.warn(
                 "CredentialAuthActivity",
@@ -157,7 +181,7 @@ class CredentialAuthActivity : FragmentActivity() {
                     targetPackage = targetPackage,
                     targetItemId = targetItemId,
                     onItemSelect = { item -> fulfillGetCredential(item) },
-                    onCreateConfirm = { userName, userDisplayName -> fulfillCreateCredential(userName, userDisplayName) },
+                    onCreateConfirm = ::fulfillCreateCredential,
                     onCancel = { cancelAndFinish() },
                     onBiometricUnlock = { onTriggerBiometrics() }
                 )
@@ -220,6 +244,10 @@ class CredentialAuthActivity : FragmentActivity() {
     private fun fulfillGetCredential(item: VaultItem) {
         val app = application as KryptxApplication
         lifecycleScope.launch {
+            if (!app.sessionManager.isUnlocked.value || item.isDeleted) {
+                cancelAndFinish()
+                return@launch
+            }
             if (item.type == ItemType.PASSKEY) {
                 fulfillPasskeyAssertion(app, item)
             } else {
@@ -263,9 +291,8 @@ class CredentialAuthActivity : FragmentActivity() {
         }
 
         if (challengeBase64.isBlank()) {
-            val challengeBytes = ByteArray(32)
-            java.security.SecureRandom().nextBytes(challengeBytes)
-            challengeBase64 = Base64.getUrlEncoder().withoutPadding().encodeToString(challengeBytes)
+            cancelAndFinish()
+            return
         }
 
         val effectiveOrigin = targetOrigin ?: "https://$effectiveRpId"
@@ -308,7 +335,8 @@ class CredentialAuthActivity : FragmentActivity() {
                 val replyIntent = Intent().apply {
                     putExtra(android.service.credentials.CredentialProviderService.EXTRA_GET_CREDENTIAL_RESPONSE, getResponse)
                 }
-                app.activityLogManager.logEvent("Passkey", "Signed assertion for ${item.title}")
+                if (!app.sessionManager.isUnlocked.value) return cancelAndFinish()
+                app.activityLogManager.logEvent("Passkey", "Signed assertion")
                 setResult(Activity.RESULT_OK, replyIntent)
                 finish()
             }
@@ -335,7 +363,7 @@ class CredentialAuthActivity : FragmentActivity() {
         val replyIntent = Intent().apply {
             putExtra(android.service.credentials.CredentialProviderService.EXTRA_GET_CREDENTIAL_RESPONSE, getResponse)
         }
-        app.activityLogManager.logEvent("Credential", "Retrieved password for ${item.title}")
+        app.activityLogManager.logEvent("Credential", "Retrieved password")
         setResult(Activity.RESULT_OK, replyIntent)
         finish()
     }
@@ -343,7 +371,7 @@ class CredentialAuthActivity : FragmentActivity() {
     /**
      * Completes a CreateCredentialRequest for Passkeys or Passwords.
      */
-    private fun fulfillCreateCredential(userNameInput: String, userDisplayNameInput: String) {
+    private fun fulfillCreateCredential(userNameInput: String) {
         val app = application as KryptxApplication
         lifecycleScope.launch {
             val frameworkCreateReq: android.service.credentials.CreateCredentialRequest? =
@@ -352,8 +380,13 @@ class CredentialAuthActivity : FragmentActivity() {
                     android.service.credentials.CreateCredentialRequest::class.java
                 )
 
-            val reqData = frameworkCreateReq?.data ?: intent.extras ?: Bundle()
-            val requestType = frameworkCreateReq?.type ?: targetCredentialType ?: ""
+            if (!app.sessionManager.isUnlocked.value || frameworkCreateReq == null ||
+                frameworkCreateReq.type != targetCredentialType) {
+                cancelAndFinish()
+                return@launch
+            }
+            val reqData = frameworkCreateReq.data
+            val requestType = frameworkCreateReq.type
 
             if (requestType == KryptxCredentialProviderSliceHelper.TYPE_PUBLIC_KEY_CREDENTIAL_ANDROIDX ||
                 requestType == KryptxCredentialProviderSliceHelper.TYPE_PUBLIC_KEY_CREDENTIAL_FRAMEWORK
@@ -363,7 +396,7 @@ class CredentialAuthActivity : FragmentActivity() {
                 var rpName = rpId
                 var userName = userNameInput
                 var userHandle = ""
-                var challengeBytes = ByteArray(32)
+                var challengeBytes = ByteArray(0)
 
                 if (reqJsonStr.isNotBlank()) {
                     try {
@@ -387,10 +420,11 @@ class CredentialAuthActivity : FragmentActivity() {
                     } catch (_: Exception) {}
                 }
 
-                if (userName.isBlank()) userName = "User"
-                if (userHandle.isBlank()) {
-                    userHandle = Base64.getUrlEncoder().withoutPadding().encodeToString(userName.toByteArray(Charsets.UTF_8))
+                if (challengeBytes.isEmpty() || rpId.isBlank() || userHandle.isBlank()) {
+                    cancelAndFinish()
+                    return@launch
                 }
+                if (userName.isBlank()) userName = "User"
 
                 val registerResult = withContext(Dispatchers.IO) {
                     app.vaultRepository.registerPasskey(
@@ -405,8 +439,9 @@ class CredentialAuthActivity : FragmentActivity() {
                 when (registerResult) {
                     is KryptxResult.Success -> {
                         val newItem = registerResult.data
-                        withContext(Dispatchers.IO) {
-                            app.vaultRepository.saveItem(newItem)
+                        if (app.vaultRepository.saveItem(newItem).isError) {
+                            cancelAndFinish()
+                            return@launch
                         }
 
                         val origin = targetOrigin ?: "https://$rpId"
@@ -443,7 +478,7 @@ class CredentialAuthActivity : FragmentActivity() {
                         val replyIntent = Intent().apply {
                             putExtra(android.service.credentials.CredentialProviderService.EXTRA_CREATE_CREDENTIAL_RESPONSE, createResponse)
                         }
-                        app.activityLogManager.logEvent("Passkey", "Registered sovereign passkey for $rpName")
+                        app.activityLogManager.logEvent("Passkey", "Registered passkey")
                         setResult(Activity.RESULT_OK, replyIntent)
                         finish()
                     }
@@ -454,7 +489,17 @@ class CredentialAuthActivity : FragmentActivity() {
                     }
                 }
             } else {
-                // Password creation fallback
+                val login = requestedLogin(
+                    targetOrigin, targetPackage,
+                    reqData.getString(CredentialConstants.BUNDLE_KEY_ID),
+                    reqData.getString(CredentialConstants.BUNDLE_KEY_PASSWORD)
+                )
+                if (requestType != KryptxCredentialProviderSliceHelper.TYPE_PASSWORD_CREDENTIAL ||
+                    login == null || app.vaultRepository.saveItem(login).isError) {
+                    cancelAndFinish()
+                    return@launch
+                }
+                app.activityLogManager.logEvent("Credential", "Saved password")
                 val createResponse = android.credentials.CreateCredentialResponse(Bundle())
                 val replyIntent = Intent().apply {
                     putExtra(android.service.credentials.CredentialProviderService.EXTRA_CREATE_CREDENTIAL_RESPONSE, createResponse)
@@ -472,7 +517,7 @@ class CredentialAuthActivity : FragmentActivity() {
         targetPackage: String?,
         targetItemId: String?,
         onItemSelect: (VaultItem) -> Unit,
-        onCreateConfirm: (String, String) -> Unit,
+        onCreateConfirm: (String) -> Unit,
         onCancel: () -> Unit,
         onBiometricUnlock: () -> Unit
     ) {
@@ -499,7 +544,7 @@ class CredentialAuthActivity : FragmentActivity() {
         var masterPasswordInput by remember { mutableStateOf("") }
         var errorMessage by remember { mutableStateOf<String?>(null) }
         var isLoading by remember { mutableStateOf(false) }
-        var allItems by remember { mutableStateOf<List<VaultItem>>(emptyList()) }
+        var allItems by remember(isUnlocked) { mutableStateOf<List<VaultItem>>(emptyList()) }
 
         // Trigger biometrics on initial launch if locked and configured and not locked out
         LaunchedEffect(isUnlocked, lockoutSeconds) {
@@ -593,7 +638,7 @@ class CredentialAuthActivity : FragmentActivity() {
                             Spacer(modifier = Modifier.width(12.dp))
                             Column {
                                 Text(
-                                    text = "Kryptx Passkey Sync",
+                                    text = "Kryptx credentials",
                                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                                     color = MaterialTheme.colorScheme.onBackground
                                 )
@@ -764,7 +809,7 @@ class CredentialAuthActivity : FragmentActivity() {
                             )
                         }
                     } else if (targetAction == CredentialConstants.ACTION_CREATE_CREDENTIAL) {
-                        // Create Credential View
+                        val isPassword = targetCredentialType == KryptxCredentialProviderSliceHelper.TYPE_PASSWORD_CREDENTIAL
                         var userNameInput by remember { mutableStateOf("") }
                         Column(
                             modifier = Modifier
@@ -774,20 +819,21 @@ class CredentialAuthActivity : FragmentActivity() {
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
                             Text(
-                                text = "Create Sovereign Passkey",
+                                text = if (isPassword) "Save password" else "Create passkey",
                                 style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
                                 color = MaterialTheme.colorScheme.onBackground
                             )
                             Spacer(modifier = Modifier.height(8.dp))
                             Text(
-                                text = "Save an encrypted WebAuthn passkey in your vault for $displaySubtitle",
+                                text = if (isPassword) "Save the supplied login for $displaySubtitle in your vault."
+                                    else "Save a passkey for $displaySubtitle in your vault.",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
 
                             Spacer(modifier = Modifier.height(24.dp))
 
-                            KryptxTextField(
+                            if (!isPassword) KryptxTextField(
                                 value = userNameInput,
                                 onValueChange = { userNameInput = it },
                                 label = "Account Username (optional)",
@@ -797,10 +843,12 @@ class CredentialAuthActivity : FragmentActivity() {
                             Spacer(modifier = Modifier.height(24.dp))
 
                             KryptxPrimaryButton(
-                                text = "Save Passkey in Kryptx",
+                                text = if (isPassword) "Save password in Kryptx" else "Save passkey in Kryptx",
+                                enabled = !isLoading,
                                 onClick = {
                                     KryptxHaptics.confirm(view)
-                                    onCreateConfirm(userNameInput, userNameInput)
+                                    isLoading = true
+                                    onCreateConfirm(userNameInput)
                                 },
                                 modifier = Modifier.fillMaxWidth()
                             )

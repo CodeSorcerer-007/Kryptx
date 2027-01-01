@@ -5,11 +5,20 @@ All notable changes to the Kryptx Android Password Manager project will be docum
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+- Prevented ambiguous autofill saves from replacing another account and fixed concurrent consumption of one-time authentication tokens.
+- Corrected export failure reporting, CSV field preservation, and the description of printed recovery metadata.
+- Fixed stale search results after replacements and deletions, multi-word database searches, and rollback on failed batch inserts.
+- Corrected disabled button behavior, onboarding layout and permission explanations.
+- Aligned the app coverage report with its verification rule and included library test execution data in aggregate coverage.
+
 ## [2.5.1] (versionCode 31) - 2026-11-20
 
 ### Automated Inactivity Dead Man's Switch & Distributed Shamir SSS Recovery
 - **Automated Inactivity Dead Man's Switch**: Introduced configurable inactivity failsafe (14, 30, 60, or 90 days) tracking unauthenticated elapsed time via a persistent timestamp anchor with clock-rollback protection. Upon threshold breach, automatically triggers `EmergencyAutoDestructManager.triggerEmergencyWipe()` to annihilate hardware Keystore keys, zero out volatile session keys, and overwrite/purge encrypted vault partitions before any device extraction or brute-force tool can attack the vault.
-- **Distributed Recovery via Shamir's Secret Sharing (SLIP-0039 / SSS)**: Implemented mathematically sound threshold secret sharing over Galois Field $GF(2^8)$ using AES irreducible polynomial $0x11B$. Allows splitting master recovery keys into $k$-of-$n$ cryptographic shards ($2 \le k \le n \le 16$, e.g. 2-of-3, 3-of-5). Any $k$ shards reconstruct the vault access anchor, while any $k-1$ shards reveal mathematically zero information. Includes multi-page printable emergency kit PDF generation with QR codes, formatted cards, custody assignment sections, and on-device token reconstruction with CRC32 integrity validation.
+- **Distributed recovery cards** split the recovery metadata into threshold shares. The shares do not contain the vault key or a backup of vault records.
 
 ### High-Capacity Offline Breach Filter & Cryptographic Erasure Defense
 - **Mobile Flash Wear-Leveling Reality & Cryptographic Erasure Alignment (ADR-010)**: Corrected false assumptions regarding physical NAND sector shredding on modern UFS/eMMC smartphone flash storage. Clarified that user-space multi-pass overwrites write to newly allocated flash blocks via the Flash Translation Layer (FTL) rather than physically zeroing underlying NAND cells. Formalized **Cryptographic Erasure** (immediate volatile key zeroization + permanent hardware Keystore key annihilation) as the true and sole mathematical barrier against physical and forensic extraction, with multi-pass file overwrites and zero-truncation serving as defense-in-depth against logical recovery. Wired `onBeforeWipeCallback` in `EmergencyAutoDestructManager` to ensure database connections and transaction journals are cleanly closed before unlinking.
@@ -31,7 +40,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Air-Gapped Animated QR Fountain Codec**: Hardened `AirGapQrFountainCodec` with strict byte-length reassembly verification and per-frame CRC32 validation, guaranteeing deterministic and tamper-evident physical vault migrations.
 - **Post-Quantum Archive Bundles**: Introduced NIST FIPS 203 (ML-KEM-768) and FIPS 204 (ML-DSA-65) hybrid encrypted and digitally signed sovereign backup archives (`SignedEncryptedVaultArchive`).
 - **Cryptographic Memory Watchdog**: Added `CryptographicMemoryWatchdog` integration with Android `ComponentCallbacks2` memory pressure events, performing multi-tier volatile RAM zeroization and cache pruning upon backgrounding.
-- **Accessibility & Design System**: Added WCAG AAA button semantics (`Role.Button`) to `KryptxButton` and sanitized offline web vault generator DOM manipulation.
+- **Accessibility & Design System**: Added button semantics (`Role.Button`) to `KryptxButton` and sanitized offline web vault generator DOM manipulation.
 
 ---
 
@@ -56,7 +65,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [2.2.1] (versionCode 16) - 2026-10-11
 
-### Security, Anti-Forensics & Citadel-Grade 10/10 Hardening
+### Security and storage hardening
 - **Decoy Vault Isolation Hardening**: Routed all database CRUD operations, encrypted backups, plaintext exports, imports, database diagnostics, vacuuming, and security audits through an active helper delegate (`activeDbHelper`), guaranteeing 100% isolation of primary vault data during duress decoy sessions.
 - **Cryptographic Erasure & Defense-in-Depth Storage Purge**: Upgraded `EmergencyAutoDestructManager.secureOverwriteFile` to utilize `RandomAccessFile("rws")` multi-pass overwriting (CSPRNG random → zeros → CSPRNG random), explicit sync, zero-length truncation, and unlinking as a defense-in-depth barrier against logical file recovery, while establishing hardware Keystore key annihilation as the primary cryptographic barrier against NAND flash extraction (ADR-010).
 - **Forensic Purge of SQLite WAL, SHM, and Journal Artifacts**: Hardened `KryptxDatabaseHelper.deleteDatabaseFile` with CSPRNG multi-pass overwriting of companion `-wal`, `-shm`, and rollback `-journal` transaction files before deletion.

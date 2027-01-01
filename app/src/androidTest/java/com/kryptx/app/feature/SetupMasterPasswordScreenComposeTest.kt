@@ -1,10 +1,14 @@
 package com.kryptx.app.feature
 
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasTestTag
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.kryptx.app.core.security.VaultSessionManager
 import com.kryptx.app.fake.FakePreferencesRepository
@@ -48,7 +52,7 @@ class SetupMasterPasswordScreenComposeTest {
         composeTestRule.onNodeWithTag("setup_master_password_screen").assertIsDisplayed()
         composeTestRule.onNodeWithTag("password_input_field").assertIsDisplayed()
         composeTestRule.onNodeWithTag("password_confirm_field").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("create_vault_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("create_vault_button").performScrollTo().assertIsDisplayed()
     }
 
     @Test
@@ -61,10 +65,11 @@ class SetupMasterPasswordScreenComposeTest {
             )
         }
 
-        composeTestRule.onNodeWithTag("password_input_field").performTextInput("StrongPass123!@#")
-        composeTestRule.onNodeWithTag("password_confirm_field").performTextInput("StrongPass123!@#")
-        composeTestRule.onNodeWithTag("create_vault_button").performClick()
+        composeTestRule.onNode(hasSetTextAction() and hasAnyAncestor(hasTestTag("password_input_field"))).performTextInput("StrongPass123!@#")
+        composeTestRule.onNode(hasSetTextAction() and hasAnyAncestor(hasTestTag("password_confirm_field"))).performTextInput("StrongPass123!@#")
+        composeTestRule.onNodeWithTag("create_vault_button").performScrollTo().performClick()
 
+        composeTestRule.waitUntil(5_000) { created }
         assertTrue("Vault created callback should be triggered", created)
     }
 }

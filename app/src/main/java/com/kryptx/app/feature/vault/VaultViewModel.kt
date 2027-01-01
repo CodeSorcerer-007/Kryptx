@@ -11,6 +11,8 @@ import com.kryptx.app.core.model.VaultItem
 import com.kryptx.app.core.security.ActivityLogManager
 import com.kryptx.app.core.security.IClipboardSecurityManager
 import com.kryptx.app.core.security.VaultSessionManager
+import com.kryptx.app.feature.autofill.loginToUpdate
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -97,32 +99,25 @@ class VaultViewModel(
         if (!app.hasPendingAutofill()) return
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                while (app.hasPendingAutofill()) {
+                while (sessionManager.isUnlocked.value && !sessionManager.isDecoy.value) {
                     val pending = app.pollPendingAutofill() ?: break
-                    val existingItems = vaultRepository.getItems().first()
-                    val match = existingItems.firstOrNull { item ->
-                        item.type == ItemType.LOGIN && (
-                            when {
-                                !pending.website.isNullOrBlank() -> com.kryptx.app.core.security.DomainMatcher.isDomainMatch(pending.website, item.website)
-                                else -> false
-                            }
-                        ) && (pending.username.isBlank() || item.username.equals(pending.username, ignoreCase = true))
+                    val items = vaultRepository.getItems().first()
+                    val match = loginToUpdate(items, pending.website, pending.username)
+                    val now = System.currentTimeMillis()
+                    val item = match?.copy(
+                        password = pending.password,
+                        updatedAt = now,
+                        lastUsedAt = now
+                    ) ?: pending
+                    if (!sessionManager.isUnlocked.value || sessionManager.isDecoy.value ||
+                        vaultRepository.saveItem(item).isError) {
+                        app.stagePendingAutofill(pending)
+                        break
                     }
-
-                    if (match != null) {
-                        val updated = match.copy(
-                            password = pending.password,
-                            username = if (pending.username.isNotBlank()) pending.username else match.username,
-                            updatedAt = System.currentTimeMillis(),
-                            lastUsedAt = System.currentTimeMillis()
-                        )
-                        vaultRepository.saveItem(updated)
-                        app.activityLogManager.logEvent("Autofill", "Committed pending update for ${updated.title}")
-                    } else {
-                        vaultRepository.saveItem(pending)
-                        app.activityLogManager.logEvent("Autofill", "Committed pending credential for ${pending.title}")
-                    }
+                    app.activityLogManager.logEvent("Autofill", "Saved pending login")
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 com.kryptx.app.core.security.SecurityLogger.error("VaultViewModel", "Failed to commit pending autofill item", e)
             }
@@ -140,7 +135,7 @@ class VaultViewModel(
     }
 
     val categoryCounts: StateFlow<Map<ItemType, Int>> = rawItems.map { items ->
-        items.groupBy { it.type }.mapValues { it.value.size }
+        items.groupingBy { it.type }.eachCount()
     }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
 
     val totpCount: StateFlow<Int> = rawItems.map { items ->
@@ -310,6 +305,7 @@ class VaultViewModel(
         }
         synchronized(_entropyCache) { _entropyCache.clear() }
         _selectedItemIds.value = emptySet()
+        _securityReport.value = null
         _searchQuery.value = ""
     }
 

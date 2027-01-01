@@ -104,7 +104,9 @@ class CryptoEngineInstrumentedTest {
 
     @Test
     fun testDeterministicNoncesAreUnique() {
-        val nonces = (1..100).map { CryptoEngine.generateDeterministicIv() }
+        val key = CryptoEngine.generateVaultKey()
+        // The JVM encryption envelope begins with the 12-byte IV.
+        val nonces = (1..100).map { CryptoEngine.encryptJvm(byteArrayOf(1), key).copyOfRange(0, 12) }
         val uniqueNonces = nonces.map { it.toList() }.toSet()
         assertEquals("All 100 generated nonces must be uniquely distinct", 100, uniqueNonces.size)
     }

@@ -4,6 +4,7 @@ import com.kryptx.app.core.model.CustomField
 import com.kryptx.app.core.model.ItemType
 import com.kryptx.app.core.model.VaultItem
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
@@ -37,28 +38,34 @@ object VaultImporter {
             if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
                 importJson(trimmed)
             } else {
-                importCsv(trimmed)
+                importCsv(content)
             }
-        } catch (_: Throwable) {
+        } catch (_: Exception) {
             emptyList()
         }
     }
 
     fun importJson(jsonContent: String): List<VaultItem> {
-        val cleanJson = cleanContent(jsonContent)
+        return try {
+            importJson(json.parseToJsonElement(cleanContent(jsonContent)))
+        } catch (_: IllegalArgumentException) {
+            emptyList()
+        }
+    }
+
+    internal fun importJson(rootElement: JsonElement): List<VaultItem> {
         val items = mutableListOf<VaultItem>()
         try {
-            val rootElement = json.parseToJsonElement(cleanJson)
 
             // Case 1: Plain list of VaultItem or generic list of credentials
             if (rootElement is JsonArray) {
                 try {
-                    return json.decodeFromString<List<VaultItem>>(cleanJson)
-                } catch (_: Throwable) {
+                    return json.decodeFromJsonElement<List<VaultItem>>(rootElement)
+                } catch (_: Exception) {
                     // Lenient fallback for generic JSON arrays of objects
                     for (elem in rootElement) {
                         val obj = elem as? JsonObject ?: continue
-                        val title = (obj["title"] ?: obj["name"]).asString() ?: "Imported Item"
+                        val title = (obj["title"] ?: obj["name"]).asString().orEmpty()
                         val username = (obj["username"] ?: obj["login"] ?: obj["email"]).asString() ?: ""
                         val password = (obj["password"] ?: obj["pass"]).asString() ?: ""
                         val notes = (obj["notes"] ?: obj["note"]).asString() ?: ""
@@ -69,7 +76,7 @@ object VaultImporter {
                             items.add(
                                 VaultItem(
                                     id = UUID.randomUUID().toString(),
-                                    title = title,
+                                    title = title.ifBlank { website.ifBlank { "Imported Item" } },
                                     type = ItemType.LOGIN,
                                     username = username,
                                     password = password,
@@ -85,13 +92,14 @@ object VaultImporter {
             }
 
             val rootObj = rootElement as? JsonObject ?: return items
+            if ("ciphertextBase64" in rootObj || "header" in rootObj) return emptyList()
 
             // Case 2: Bitwarden JSON export ({ "items": [...] })
             if (rootObj.containsKey("items")) {
                 val itemsArray = rootObj["items"] as? JsonArray ?: return emptyList()
                 for (itemElem in itemsArray) {
                     val itemObj = itemElem as? JsonObject ?: continue
-                    val name = itemObj["name"].asString() ?: "Untitled"
+                    val name = itemObj["name"].asString().orEmpty()
                     val notes = itemObj["notes"].asString() ?: ""
                     val typeInt = itemObj["type"].asString()?.toIntOrNull() ?: 1
 
@@ -178,11 +186,14 @@ object VaultImporter {
                         }
                     }
 
+                    if (name.isBlank() && notes.isBlank() && loginObj == null && cardObj == null &&
+                        identityObj == null && customFields.isEmpty()) continue
                     items.add(
                         VaultItem(
                             id = UUID.randomUUID().toString(),
-                            title = name,
+                            title = name.ifBlank { "Untitled" },
                             type = itemType,
+                            isFavorite = itemObj["favorite"].asString().toBoolean(),
                             username = username,
                             password = password,
                             website = website,
@@ -203,7 +214,7 @@ object VaultImporter {
                 }
             }
         } catch (_: Exception) {
-            // Return whatever was parsed
+            return emptyList()
         }
         return items
     }
@@ -236,7 +247,6 @@ object VaultImporter {
         val currentRecord = mutableListOf<String>()
         val sb = StringBuilder()
         var inQuotes = false
-        var wasQuoted = false
         var i = 0
         val len = csvContent.length
 
@@ -244,7 +254,6 @@ object VaultImporter {
             val c = csvContent[i]
             when {
                 c == '\"' -> {
-                    wasQuoted = true
                     if (inQuotes && i + 1 < len && csvContent[i + 1] == '\"') {
                         // RFC 4180 standard escaped double-quote: "" -> "
                         sb.append('\"')
@@ -255,18 +264,16 @@ object VaultImporter {
                 }
                 c == delimiter && !inQuotes -> {
                     val token = sb.toString()
-                    currentRecord.add(if (wasQuoted) token else token.trim())
+                    currentRecord.add(token)
                     sb.setLength(0)
-                    wasQuoted = false
                 }
                 (c == '\r' || c == '\n') && !inQuotes -> {
                     if (c == '\r' && i + 1 < len && csvContent[i + 1] == '\n') {
                         i++
                     }
                     val token = sb.toString()
-                    currentRecord.add(if (wasQuoted) token else token.trim())
+                    currentRecord.add(token)
                     sb.setLength(0)
-                    wasQuoted = false
                     if (currentRecord.any { it.isNotBlank() }) {
                         records.add(ArrayList(currentRecord))
                     }
@@ -278,9 +285,10 @@ object VaultImporter {
             }
             i++
         }
+        if (inQuotes) return emptyList() // Never import a truncated quoted record.
         if (sb.isNotEmpty() || currentRecord.isNotEmpty()) {
             val token = sb.toString()
-            currentRecord.add(if (wasQuoted) token else token.trim())
+            currentRecord.add(token)
             if (currentRecord.any { it.isNotBlank() }) {
                 records.add(currentRecord)
             }
@@ -289,7 +297,7 @@ object VaultImporter {
     }
 
     fun importCsv(csvContent: String): List<VaultItem> {
-        val cleanCsv = cleanContent(csvContent)
+        val cleanCsv = csvContent.removePrefix("\uFEFF")
         val items = mutableListOf<VaultItem>()
         val records = parseCsvRecords(cleanCsv)
         if (records.isEmpty()) return emptyList()
@@ -297,16 +305,19 @@ object VaultImporter {
         val headerCols = records.first().map { it.removePrefix("\uFEFF").trim().lowercase() }
 
         // Find column indices with precise matching priority
-        val typeIdx = headerCols.indexOfFirst { it == "type" }
+        val typeIdx = headerCols.indexOf("type")
+        val favoriteIdx = headerCols.indexOf("favorite")
         val titleIdx = headerCols.indexOfFirst {
             it == "title" || it == "name" || it == "item_name" || it == "item name" ||
             ((it.contains("title") || it.contains("name")) && !it.contains("user") && !it.contains("login") && !it.contains("host") && !it.contains("domain"))
         }
         val usernameIdx = headerCols.indexOfFirst { it.contains("username") || it.contains("user") || it.contains("email") || it == "login" }
         val urlIdx = headerCols.indexOfFirst { it.contains("url") || it.contains("uri") || it.contains("website") }
-        val passwordIdx = headerCols.indexOfFirst {
-            it == "password" || it == "pass" || it.contains("password") || it.contains("secret") || (it.contains("pass") && !it.contains("passkey") && !it.contains("passport"))
-        }
+        val passwordIdx = headerCols.indexOfFirst { it == "password" || it == "pass" || it == "login_password" }
+            .takeIf { it >= 0 } ?: headerCols.indexOfFirst {
+                !it.contains("otp") && !it.contains("2fa") && !it.contains("passkey") &&
+                    !it.contains("passport") && (it.contains("pass") || it.contains("secret"))
+            }
         val noteIdx = headerCols.indexOfFirst { it.contains("note") || it.contains("comment") }
         val totpIdx = headerCols.indexOfFirst { it.contains("totp") || it.contains("2fa") || it.contains("otp") }
         val passkeyRpIdIdx = headerCols.indexOfFirst { it.contains("passkey_rpid") || it.contains("rpid") }
@@ -317,8 +328,8 @@ object VaultImporter {
             val cols = records[i]
             if (cols.isEmpty()) continue
 
-            val typeStr = if (typeIdx >= 0 && typeIdx < cols.size) cols[typeIdx].lowercase() else ""
-            val title = if (titleIdx >= 0 && titleIdx < cols.size) cols[titleIdx] else "Imported Item $i"
+            val typeStr = if (typeIdx >= 0 && typeIdx < cols.size) cols[typeIdx].trim().lowercase() else ""
+            val title = cols.getOrNull(titleIdx).orEmpty()
             val url = if (urlIdx >= 0 && urlIdx < cols.size) cols[urlIdx] else ""
             val username = if (usernameIdx >= 0 && usernameIdx < cols.size) cols[usernameIdx] else ""
             val password = if (passwordIdx >= 0 && passwordIdx < cols.size) cols[passwordIdx] else ""
@@ -366,7 +377,7 @@ object VaultImporter {
                     val colonPos = line.indexOf(':')
                     if (colonPos > 0) {
                         val key = line.substring(0, colonPos).trim().lowercase()
-                        val value = line.substring(colonPos + 1).trim()
+                        val value = line.substring(colonPos + 1).removePrefix(" ")
                         when (key) {
                             "card_number" -> cardNumber = value
                             "cardholder_name" -> cardholderName = value
@@ -402,6 +413,7 @@ object VaultImporter {
                         id = UUID.randomUUID().toString(),
                         title = title.ifBlank { url.ifBlank { passkeyRpId.ifBlank { "Item $i" } } },
                         type = resolvedType,
+                        isFavorite = cols.getOrNull(favoriteIdx)?.trim()?.let { it == "1" || it.equals("true", true) } == true,
                         username = username,
                         password = password,
                         website = url,

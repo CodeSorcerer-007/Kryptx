@@ -48,4 +48,36 @@ class AutofillAuthTokenManagerTest {
         assertFalse(CredentialAuthTokenManager.validateAndConsumeToken(""))
         assertFalse(CredentialAuthTokenManager.validateAndConsumeToken("random-token-xyz"))
     }
+
+    @Test
+    fun concurrentConsumersCanClaimEachTokenOnlyOnce() {
+        val pool = java.util.concurrent.Executors.newFixedThreadPool(8)
+        try {
+            fun checkToken(token: String, consume: (String) -> Boolean) {
+                val barrier = java.util.concurrent.CyclicBarrier(8)
+                val attempts = List(8) {
+                    pool.submit<Boolean> {
+                        barrier.await(5, java.util.concurrent.TimeUnit.SECONDS)
+                        consume(token)
+                    }
+                }
+                org.junit.Assert.assertEquals(1, attempts.count { it.get(10, java.util.concurrent.TimeUnit.SECONDS) })
+            }
+            checkToken(AutofillAuthTokenManager.generateToken(), AutofillAuthTokenManager::validateAndConsumeToken)
+            checkToken(CredentialAuthTokenManager.generateToken(), CredentialAuthTokenManager::validateAndConsumeToken)
+        } finally {
+            pool.shutdownNow()
+        }
+    }
+
+    @Test
+    fun recreatedScreenRetainsOnlyItsOwnAuthorization() {
+        val firstLaunch = com.kryptx.app.core.util.AuthLaunchState()
+        val otherLaunch = com.kryptx.app.core.util.AuthLaunchState()
+        val token = AutofillAuthTokenManager.generateToken()
+        assertFalse(firstLaunch.authorize { false })
+        assertTrue(firstLaunch.authorize { AutofillAuthTokenManager.validateAndConsumeToken(token) })
+        assertTrue(firstLaunch.authorize { error("Rotation must not consume the token twice") })
+        assertFalse(otherLaunch.authorize { AutofillAuthTokenManager.validateAndConsumeToken(token) })
+    }
 }
