@@ -14,14 +14,13 @@ import android.service.autofill.SaveCallback
 import android.service.autofill.SaveInfo
 import android.service.autofill.SaveRequest
 import android.text.InputType
-import android.view.View
 import android.view.autofill.AutofillId
 import android.view.autofill.AutofillValue
 import android.widget.RemoteViews
 import com.kryptx.app.KryptxApplication
-import com.kryptx.app.MainActivity
 import com.kryptx.app.core.model.ItemType
 import com.kryptx.app.core.model.VaultItem
+import com.kryptx.app.core.security.DomainMatcher
 import com.kryptx.app.core.security.SecurityLogger
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -30,6 +29,39 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+
+internal enum class LoginField { USERNAME, PASSWORD }
+
+// Android reuses variation bits across input classes. Always check both masks.
+internal fun loginField(inputType: Int, hints: Array<String>?, id: String?, label: CharSequence?): LoginField? {
+    val variation = inputType and InputType.TYPE_MASK_VARIATION
+    when (inputType and InputType.TYPE_MASK_CLASS) {
+        InputType.TYPE_CLASS_NUMBER -> if (variation == InputType.TYPE_NUMBER_VARIATION_PASSWORD) return LoginField.PASSWORD
+        InputType.TYPE_CLASS_TEXT -> when (variation) {
+            InputType.TYPE_TEXT_VARIATION_PASSWORD, InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD,
+            InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD -> return LoginField.PASSWORD
+            InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS, InputType.TYPE_TEXT_VARIATION_WEB_EMAIL_ADDRESS -> return LoginField.USERNAME
+        }
+    }
+    val names = hints.orEmpty().asSequence() + sequenceOf(id.orEmpty(), label?.toString().orEmpty())
+    val normalized = names.map { it.lowercase() }
+    return when {
+        normalized.any { "password" in it || "passwd" in it || pinWord.containsMatchIn(it) } -> LoginField.PASSWORD
+        normalized.any { "username" in it || "email" in it || "login" in it } -> LoginField.USERNAME
+        else -> null
+    }
+}
+
+private val pinWord = Regex("(^|[^a-z])pin($|[^a-z])")
+
+// Suggestions can be broader than automatic updates. Never guess which account to replace.
+internal fun loginToUpdate(items: List<VaultItem>, domain: String?, username: String): VaultItem? {
+    if (username.isBlank() || domain.isNullOrBlank()) return null
+    return items.singleOrNull { item ->
+        item.type == ItemType.LOGIN && !item.isDeleted && item.username == username &&
+            DomainMatcher.isDomainMatch(domain, item.website, strictSubdomain = true)
+    }
+}
 
 /**
  * Intelligent sovereign autofill service.
@@ -53,7 +85,7 @@ class KryptxAutofillService : AutofillService() {
         var packageName: String? = null,
         var usernameFieldId: AutofillId? = null,
         var passwordFieldId: AutofillId? = null,
-        var focusedFieldId: AutofillId? = null,
+        var multipleDomains: Boolean = false,
         val allAutofillIds: MutableList<AutofillId> = mutableListOf()
     )
 
@@ -83,7 +115,7 @@ class KryptxAutofillService : AutofillService() {
             }
         }
 
-        if (parsedForm.allAutofillIds.isEmpty() || cancellationSignal.isCanceled) {
+        if (parsedForm.multipleDomains || parsedForm.allAutofillIds.isEmpty() || cancellationSignal.isCanceled) {
             callback.onSuccess(null)
             return
         }
@@ -102,6 +134,10 @@ class KryptxAutofillService : AutofillService() {
                 try {
                     val matchedItems = findMatchingItems(app, parsedForm)
                     if (cancellationSignal.isCanceled) return@launch
+                    if (!app.sessionManager.isUnlocked.value) {
+                        callback.onSuccess(buildAuthFillResponse(parsedForm, false))
+                        return@launch
+                    }
                     if (matchedItems.isNotEmpty()) {
                         var addedDatasets = 0
                         matchedItems.take(5).forEach { item ->
@@ -128,7 +164,7 @@ class KryptxAutofillService : AutofillService() {
                                     responseBuilder.addDataset(datasetBuilder.build())
                                     addedDatasets++
                                 } catch (e: Exception) {
-                                    SecurityLogger.warn("KryptxAutofillService", "Failed to add dataset to response: ${e.message}", e)
+                                    SecurityLogger.warn("KryptxAutofillService", "Failed to add dataset to response", e)
                                 }
                             }
                         }
@@ -146,7 +182,12 @@ class KryptxAutofillService : AutofillService() {
                                 responseBuilder.setSaveInfo(saveInfoBuilder.build())
                             }
 
-                            callback.onSuccess(responseBuilder.build())
+                            if (cancellationSignal.isCanceled) return@launch
+                            if (app.sessionManager.isUnlocked.value) {
+                                callback.onSuccess(responseBuilder.build())
+                            } else {
+                                callback.onSuccess(buildAuthFillResponse(parsedForm, false))
+                            }
                             return@launch
                         }
                     }
@@ -169,24 +210,21 @@ class KryptxAutofillService : AutofillService() {
     }
 
     private fun buildAuthFillResponse(parsedForm: ParsedForm, isUnlocked: Boolean): FillResponse {
-        // Locked or no direct match: route to AutofillAuthActivity
-        // If neither username nor password ID was explicitly found, fallback to focused or first editable field
-        val effectivePasswordId = parsedForm.passwordFieldId
-            ?: (if (parsedForm.usernameFieldId == null) parsedForm.focusedFieldId ?: parsedForm.allAutofillIds.firstOrNull() else null)
-
         val intent = Intent(this, AutofillAuthActivity::class.java).apply {
             setPackage(packageName)
+            // Intent extras do not distinguish PendingIntents for two open forms.
+            action = java.util.UUID.randomUUID().toString()
             putExtra(AutofillAuthActivity.EXTRA_AUTH_TOKEN, AutofillAuthTokenManager.generateToken())
             parsedForm.webDomain?.let { putExtra(AutofillAuthActivity.EXTRA_WEB_DOMAIN, it) }
             parsedForm.packageName?.let { putExtra(AutofillAuthActivity.EXTRA_PACKAGE_NAME, it) }
             parsedForm.usernameFieldId?.let { putExtra(AutofillAuthActivity.EXTRA_USERNAME_ID, it) }
-            effectivePasswordId?.let { putExtra(AutofillAuthActivity.EXTRA_PASSWORD_ID, it) }
+            parsedForm.passwordFieldId?.let { putExtra(AutofillAuthActivity.EXTRA_PASSWORD_ID, it) }
         }
 
         val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_ONE_SHOT
         } else {
-            PendingIntent.FLAG_UPDATE_CURRENT
+            PendingIntent.FLAG_ONE_SHOT
         }
 
         val pendingIntent = PendingIntent.getActivity(this, 1001, intent, flags)
@@ -225,13 +263,13 @@ class KryptxAutofillService : AutofillService() {
             val targetPackage = parsedForm.packageName
 
             allItems.filter { item ->
-                if (item.type != ItemType.LOGIN && item.type != ItemType.PASSKEY) return@filter false
+                if (item.isDeleted || (item.type != ItemType.LOGIN && item.type != ItemType.PASSKEY)) return@filter false
 
                 when {
                     // Strict host and subdomain boundary matching for web domains
-                    !targetDomain.isNullOrBlank() -> com.kryptx.app.core.security.DomainMatcher.isDomainMatch(targetDomain, item.website)
+                    !targetDomain.isNullOrBlank() -> DomainMatcher.isDomainMatch(targetDomain, item.website)
                     // Package matching for native Android applications
-                    !targetPackage.isNullOrBlank() -> com.kryptx.app.core.security.DomainMatcher.isPackageMatch(targetPackage, item.website, item.title)
+                    !targetPackage.isNullOrBlank() -> DomainMatcher.isPackageMatch(targetPackage, item.website, item.title)
                     else -> false
                 }
             }
@@ -261,57 +299,18 @@ class KryptxAutofillService : AutofillService() {
     }
 
     private fun processNode(node: AssistStructure.ViewNode, parsed: ParsedForm) {
-        node.autofillId?.let { id ->
-            if (node.isFocused && parsed.focusedFieldId == null) {
-                parsed.focusedFieldId = id
-            }
-
-            // Extract web domain from browser node
-            node.webDomain?.let { domain ->
-                if (parsed.webDomain == null && domain.isNotBlank()) {
-                    parsed.webDomain = domain
-                }
-            }
-
-            // Extract hints
-            val hints = node.autofillHints?.map { it.lowercase() } ?: emptyList()
-            val textId = node.idEntry?.lowercase() ?: ""
-            val hintText = node.hint?.lowercase() ?: ""
-            val inputType = node.inputType
-
-            val isPassword = hints.any { it.contains("password") || it.contains("pin") } ||
-                    textId.contains("password") ||
-                    textId.contains("passwd") ||
-                    textId.contains("pin") ||
-                    hintText.contains("password") ||
-                    hintText.contains("pin") ||
-                    (inputType and InputType.TYPE_MASK_VARIATION) == InputType.TYPE_TEXT_VARIATION_PASSWORD ||
-                    (inputType and InputType.TYPE_MASK_VARIATION) == InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD ||
-                    (inputType and InputType.TYPE_NUMBER_VARIATION_PASSWORD) == InputType.TYPE_NUMBER_VARIATION_PASSWORD
-
-            val isUsername = hints.any { it.contains("username") || it.contains("email") } ||
-                    textId.contains("username") ||
-                    textId.contains("email") ||
-                    textId.contains("login") ||
-                    hintText.contains("username") ||
-                    hintText.contains("email") ||
-                    (inputType and InputType.TYPE_MASK_VARIATION) == InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS
-
-            if (isPassword && parsed.passwordFieldId == null) {
-                parsed.passwordFieldId = id
-                if (!parsed.allAutofillIds.contains(id)) parsed.allAutofillIds.add(id)
-            } else if (isUsername && parsed.usernameFieldId == null) {
-                parsed.usernameFieldId = id
-                if (!parsed.allAutofillIds.contains(id)) parsed.allAutofillIds.add(id)
-            } else if (parsed.allAutofillIds.size < 40) {
-                val isEditable = node.isFocused ||
-                        node.autofillType == View.AUTOFILL_TYPE_TEXT ||
-                        node.className?.contains("EditText", ignoreCase = true) == true
-                if (isEditable && !parsed.allAutofillIds.contains(id)) {
-                    parsed.allAutofillIds.add(id)
-                }
-            }
+        node.webDomain?.takeIf { it.isNotBlank() }?.let { domain ->
+            if (parsed.webDomain == null) parsed.webDomain = domain
+            else if (!parsed.webDomain.equals(domain, ignoreCase = true)) parsed.multipleDomains = true
         }
+        val id = node.autofillId ?: return
+        // Never treat a generic editable field as a password destination.
+        when (loginField(node.inputType, node.autofillHints, node.idEntry, node.hint)) {
+            LoginField.PASSWORD -> if (parsed.passwordFieldId == null) parsed.passwordFieldId = id else return
+            LoginField.USERNAME -> if (parsed.usernameFieldId == null) parsed.usernameFieldId = id else return
+            null -> return
+        }
+        if (id !in parsed.allAutofillIds) parsed.allAutofillIds.add(id)
     }
 
     override fun onSaveRequest(request: SaveRequest, callback: SaveCallback) {
@@ -325,53 +324,36 @@ class KryptxAutofillService : AutofillService() {
         var extractedUsername = ""
         var extractedPassword = ""
         var extractedDomain: String? = null
+        var ambiguous = false
 
-        fun extractFromNode(node: AssistStructure.ViewNode?) {
-            if (node == null) return
+        fun extractFromNode(node: AssistStructure.ViewNode?, depth: Int = 0) {
+            if (node == null || depth > 60 || ambiguous) return
 
             node.webDomain?.let { domain ->
-                if (extractedDomain == null && domain.isNotBlank()) {
-                    extractedDomain = domain
+                if (domain.isNotBlank()) {
+                    if (extractedDomain == null) extractedDomain = domain
+                    else if (!extractedDomain.equals(domain, ignoreCase = true)) ambiguous = true
                 }
             }
 
-            val textVal = node.autofillValue?.textValue?.toString()?.trim()
-                ?: node.text?.toString()?.trim()
-                ?: ""
-
-            if (textVal.isNotEmpty()) {
-                val hints = node.autofillHints?.map { it.lowercase() } ?: emptyList()
-                val textId = node.idEntry?.lowercase() ?: ""
-                val hintText = node.hint?.lowercase() ?: ""
-                val inputType = node.inputType
-
-                val isPassword = hints.any { it.contains("password") || it.contains("pin") } ||
-                        textId.contains("password") ||
-                        textId.contains("passwd") ||
-                        textId.contains("pin") ||
-                        hintText.contains("password") ||
-                        hintText.contains("pin") ||
-                        (inputType and InputType.TYPE_MASK_VARIATION) == InputType.TYPE_TEXT_VARIATION_PASSWORD ||
-                        (inputType and InputType.TYPE_MASK_VARIATION) == InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD ||
-                        (inputType and InputType.TYPE_NUMBER_VARIATION_PASSWORD) == InputType.TYPE_NUMBER_VARIATION_PASSWORD
-
-                val isUsername = hints.any { it.contains("username") || it.contains("email") } ||
-                        textId.contains("username") ||
-                        textId.contains("email") ||
-                        textId.contains("login") ||
-                        hintText.contains("username") ||
-                        hintText.contains("email") ||
-                        (inputType and InputType.TYPE_MASK_VARIATION) == InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS
-
-                if (isPassword && extractedPassword.isBlank()) {
-                    extractedPassword = textVal
-                } else if (isUsername && extractedUsername.isBlank()) {
-                    extractedUsername = textVal
+            val text = node.autofillValue?.takeIf { it.isText }?.textValue ?: node.text
+            if (!text.isNullOrEmpty()) {
+                when (loginField(node.inputType, node.autofillHints, node.idEntry, node.hint)) {
+                    LoginField.PASSWORD -> {
+                        if (extractedPassword.isEmpty()) extractedPassword = text.toString()
+                        else if (extractedPassword != text.toString()) ambiguous = true
+                    }
+                    LoginField.USERNAME -> {
+                        val name = text.toString().trim()
+                        if (extractedUsername.isBlank()) extractedUsername = name
+                        else if (name.isNotBlank() && extractedUsername != name) ambiguous = true
+                    }
+                    null -> Unit
                 }
             }
 
             for (i in 0 until node.childCount) {
-                extractFromNode(node.getChildAt(i))
+                extractFromNode(node.getChildAt(i), depth + 1)
             }
         }
 
@@ -384,6 +366,10 @@ class KryptxAutofillService : AutofillService() {
 
         val appPackage = lastStructure.activityComponent?.packageName
 
+        if (ambiguous) {
+            callback.onFailure("Multiple accounts or sites detected. Save this login in Kryptx.")
+            return
+        }
         if (extractedPassword.isNotBlank()) {
             val app = applicationContext as? KryptxApplication
             if (app != null) {
@@ -404,43 +390,30 @@ class KryptxAutofillService : AutofillService() {
                         try {
                             val existingItems = app.vaultRepository.getItems().first()
 
-                            // Use the same strict boundary-aware DomainMatcher as onFillRequest to prevent
-                            // substring-spoof attacks (e.g. "evil-paypal.com" matching "paypal.com" via contains())
-                            // and title-spoof attacks where a malicious app title overwrites credentials.
-                            val match = existingItems.firstOrNull { item ->
-                                item.type == ItemType.LOGIN && (
-                                    when {
-                                        !extractedDomain.isNullOrBlank() -> com.kryptx.app.core.security.DomainMatcher.isDomainMatch(extractedDomain, item.website)
-                                        !appPackage.isNullOrBlank() -> com.kryptx.app.core.security.DomainMatcher.isPackageMatch(appPackage, item.website, item.title)
-                                        else -> false
-                                    }
-                                ) && (extractedUsername.isBlank() || item.username.equals(extractedUsername, ignoreCase = true))
+                            val match = loginToUpdate(existingItems, extractedDomain, extractedUsername)
+                            val now = System.currentTimeMillis()
+                            val item = match?.copy(
+                                password = extractedPassword,
+                                updatedAt = now,
+                                lastUsedAt = now
+                            ) ?: VaultItem(
+                                title = formattedTitle,
+                                type = ItemType.LOGIN,
+                                username = extractedUsername,
+                                password = extractedPassword,
+                                website = websiteUrl,
+                                createdAt = now,
+                                updatedAt = now,
+                                lastUsedAt = now
+                            )
+                            if (app.vaultRepository.saveItem(item).isError) {
+                                callback.onFailure("Failed to save credential")
+                                return@launch
                             }
-
-                            if (match != null) {
-                                val updated = match.copy(
-                                    password = extractedPassword,
-                                    username = if (extractedUsername.isNotBlank()) extractedUsername else match.username,
-                                    updatedAt = System.currentTimeMillis(),
-                                    lastUsedAt = System.currentTimeMillis()
-                                )
-                                app.vaultRepository.saveItem(updated)
-                                app.activityLogManager.logEvent("Autofill", "Updated credential for ${updated.title}")
-                            } else {
-                                val newItem = VaultItem(
-                                    title = formattedTitle,
-                                    type = ItemType.LOGIN,
-                                    username = extractedUsername,
-                                    password = extractedPassword,
-                                    website = websiteUrl,
-                                    createdAt = System.currentTimeMillis(),
-                                    updatedAt = System.currentTimeMillis(),
-                                    lastUsedAt = System.currentTimeMillis()
-                                )
-                                app.vaultRepository.saveItem(newItem)
-                                app.activityLogManager.logEvent("Autofill", "Saved new credential for ${newItem.title}")
-                            }
+                            app.activityLogManager.logEvent("Autofill", if (match == null) "Saved login" else "Updated login")
                             callback.onSuccess()
+                        } catch (e: CancellationException) {
+                            throw e
                         } catch (e: Exception) {
                             com.kryptx.app.core.security.SecurityLogger.error("KryptxAutofillService", "Failed to save autofill credential", e)
                             callback.onFailure("Failed to save credential")
@@ -452,7 +425,7 @@ class KryptxAutofillService : AutofillService() {
                     // so it is saved automatically upon unlock without exposing plaintext secrets on the heap
                     com.kryptx.app.core.security.SecurityLogger.info(
                         "KryptxAutofillService",
-                        "Vault is locked during save request; staging encrypted pending credential for $formattedTitle"
+                        "Vault is locked during save request; staging encrypted pending credential"
                     )
                     app.stagePendingAutofill(
                         VaultItem(

@@ -109,16 +109,15 @@ fun AddEditItemScreen(
     customAddEditViewModel: com.kryptx.app.feature.vault.editor.AddEditViewModel? = null
 ) {
     val context = LocalContext.current
-    val factory = remember(context) {
-        com.kryptx.app.core.di.KryptxViewModelFactory(
-            context.applicationContext as? KryptxApplication
-                ?: error("applicationContext is not KryptxApplication")
-        )
-    }
-    val addEditViewModel: com.kryptx.app.feature.vault.editor.AddEditViewModel = customAddEditViewModel
-        ?: androidx.lifecycle.viewmodel.compose.viewModel(
+    val addEditViewModel = customAddEditViewModel
+        ?: androidx.lifecycle.viewmodel.compose.viewModel<com.kryptx.app.feature.vault.editor.AddEditViewModel>(
             key = itemId ?: "new_item",
-            factory = factory
+            factory = remember(context) {
+                com.kryptx.app.core.di.KryptxViewModelFactory(
+                    context.applicationContext as? KryptxApplication
+                        ?: error("applicationContext is not KryptxApplication")
+                )
+            }
         )
 
     val items by viewModel.rawItems.collectAsStateWithLifecycle()
@@ -126,16 +125,13 @@ fun AddEditItemScreen(
         items.firstOrNull { it.id == itemId }
     }
 
-    // Initialise the AddEditViewModel once when we know which item (or new type) we're editing.
-    val isInitialised = remember { mutableStateOf(false) }
-    LaunchedEffect(itemId, existingItem) {
-        if (!isInitialised.value) {
-            if (itemId != null && existingItem != null) {
-                addEditViewModel.loadItem(existingItem)
-            } else if (itemId == null) {
-                addEditViewModel.initNewItem(com.kryptx.app.core.model.ItemType.LOGIN)
+    // The item flow can still be loading at first composition. Never replace an in-progress edit.
+    LaunchedEffect(addEditViewModel, itemId, existingItem) {
+        if (addEditViewModel.editorState.value == null) {
+            when {
+                itemId == null -> addEditViewModel.initNewItem(ItemType.LOGIN)
+                existingItem != null -> addEditViewModel.loadItem(existingItem)
             }
-            isInitialised.value = true
         }
     }
 
@@ -238,12 +234,6 @@ fun AddEditItemScreen(
 
     val scope = rememberCoroutineScope()
     val app = remember(context) { context.applicationContext as? KryptxApplication }
-
-    DisposableEffect(Unit) {
-        onDispose {
-            app?.sessionManager?.setPickerActive(false)
-        }
-    }
 
     var showAttachmentTypeDialog by remember { mutableStateOf(false) }
 
@@ -365,7 +355,7 @@ fun AddEditItemScreen(
             // The ViewModel's onCleared() is responsible for clearing them.
             // Here we simply notify the ViewModel that the screen is going away
             // without a confirmed save, so it can clean up any uncommitted new attachments.
-            if (!isSaved) {
+            if (!isSaved && (context as? android.app.Activity)?.isChangingConfigurations != true) {
                 addEditViewModel.discardChanges(context)
             }
             app?.sessionManager?.setPickerActive(false)

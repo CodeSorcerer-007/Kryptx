@@ -46,4 +46,33 @@ class EncryptedSearchIndexTest {
         assertEquals(0, index.size)
         assertTrue(index.search("anything").isEmpty())
     }
+
+    @Test
+    fun replacementRemovesOldPrefixesWithoutRemovingOtherItems() {
+        val index = EncryptedSearchIndex()
+        val original = VaultItem(id = "a", title = "Personal account")
+        val other = original.copy(id = "b")
+        val updated = original.copy(title = "Business account")
+        index.rebuild(listOf(original, other, updated, updated))
+
+        assertEquals(2, index.size)
+        assertEquals(listOf(other), index.search("pers"))
+        assertEquals(listOf(updated), index.search("bus"))
+        assertEquals(2, index.search("account").size)
+    }
+
+    @Test
+    fun deletedItemsStayOutOfPrefixAndStructuredResults() {
+        val index = EncryptedSearchIndex()
+        val item = VaultItem(id = "a", title = "Email", isFavorite = true)
+        val deleted = item.copy(deletedAt = 10L)
+        index.indexItem(item)
+        index.indexItem(deleted)
+        assertTrue(index.search("ema").isEmpty())
+        assertTrue(index.search("is:fav").isEmpty())
+        index.rebuild(listOf(deleted))
+        assertEquals(0, index.size)
+        index.indexItem(item)
+        assertEquals(listOf(item), index.search("ema"))
+    }
 }

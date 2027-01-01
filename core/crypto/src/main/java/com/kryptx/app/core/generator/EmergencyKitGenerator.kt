@@ -1,6 +1,5 @@
 package com.kryptx.app.core.generator
 
-import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -9,10 +8,7 @@ import android.graphics.RectF
 import android.graphics.pdf.PdfDocument
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.qrcode.QRCodeWriter
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
-import java.io.File
-import java.io.FileOutputStream
+import java.io.OutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -41,13 +37,12 @@ object EmergencyKitGenerator {
     private const val COLOR_WARN_TITLE = 0xFFC53030.toInt()
     private const val COLOR_WARN_BODY = 0xFF742A2A.toInt()
 
-    suspend fun generateEmergencyKitPdf(
-        context: Context,
+    fun generateEmergencyKitPdf(
+        output: OutputStream,
         accountIdentifier: String = "Personal Primary Vault",
         recoveryPayload: String = "Kryptx-ZeroKnowledge-Emergency-Token",
         encryptionSpec: String = "AES-256-GCM + Argon2id (64 MB, 3 passes, 4 lanes)"
-    ): File = withContext(Dispatchers.IO) {
-        val pdfDocument = PdfDocument()
+    ) = writePdf(output) { pdfDocument ->
         val pageInfo = PdfDocument.PageInfo.Builder(PAGE_WIDTH, PAGE_HEIGHT, 1).create()
         val page = pdfDocument.startPage(pageInfo)
         val canvas = page.canvas
@@ -153,12 +148,12 @@ object EmergencyKitGenerator {
         paint.color = COLOR_SECTION_TITLE
         paint.textSize = 12f
         paint.isFakeBoldText = true
-        canvas.drawText("OFFLINE VAULT RECOVERY KEY", 40f, 385f, paint)
+        canvas.drawText("VAULT SETUP PARAMETERS", 40f, 385f, paint)
 
         paint.color = COLOR_TEXT_MUTED
         paint.textSize = 10f
         paint.isFakeBoldText = false
-        canvas.drawText("Scan with Kryptx CameraX Scanner to initiate emergency vault transfer on another device:", 40f, 402f, paint)
+        canvas.drawText("This code contains setup parameters only. Keep a separate encrypted backup of your vault.", 40f, 402f, paint)
 
         // Generate and Draw QR
         try {
@@ -174,7 +169,7 @@ object EmergencyKitGenerator {
         val startX = 220f
         canvas.drawText("• Keep this QR code strictly confidential.", startX, 450f, paint)
         canvas.drawText("• It contains your cryptographic verification salt and metadata.", startX, 475f, paint)
-        canvas.drawText("• Combined with your master password, it restores access.", startX, 500f, paint)
+        canvas.drawText("• This code cannot replace your password or backup.", startX, 500f, paint)
         canvas.drawText("• Do not send this QR code over email or messaging apps.", startX, 525f, paint)
 
         // Security Notice Box
@@ -197,7 +192,7 @@ object EmergencyKitGenerator {
         paint.isFakeBoldText = false
         canvas.drawText("1. Kryptx operates with ZERO-KNOWLEDGE: developers cannot reset or recover your master password.", 60f, 670f, paint)
         canvas.drawText("2. Never photograph this sheet or upload it to unencrypted cloud backups (Google Drive, iCloud).", 60f, 690f, paint)
-        canvas.drawText("3. If this document is lost or destroyed and your password is forgotten, your vault data is unrecoverable.", 60f, 710f, paint)
+        canvas.drawText("3. Keep a copy of your encrypted backup and remember its separate passphrase.", 60f, 710f, paint)
         canvas.drawText("4. Keep in a fireproof safe, bank lockbox, or with an appointed legal digital executor.", 60f, 730f, paint)
 
         // Footer
@@ -208,25 +203,6 @@ object EmergencyKitGenerator {
 
         pdfDocument.finishPage(page)
 
-        try {
-            context.cacheDir.listFiles()?.forEach { file ->
-                if (file.name.startsWith("Kryptx_Emergency_Kit_") && file.name.endsWith(".pdf")) {
-                    file.delete()
-                }
-            }
-        } catch (_: Throwable) {}
-
-        val outputFile = File(context.cacheDir, "Kryptx_Emergency_Kit_${System.currentTimeMillis()}.pdf")
-        try {
-            FileOutputStream(outputFile).use { out ->
-                pdfDocument.writeTo(out)
-            }
-        } finally {
-            try {
-                pdfDocument.close()
-            } catch (_: Exception) {}
-        }
-        outputFile
     }
 
     private fun generateQrBitmap(content: String, size: Int): Bitmap? {
@@ -245,5 +221,15 @@ object EmergencyKitGenerator {
         } catch (_: Exception) {
             null
         }
+    }
+}
+
+internal inline fun writePdf(output: OutputStream, draw: (PdfDocument) -> Unit) {
+    val document = PdfDocument()
+    try {
+        draw(document)
+        document.writeTo(output)
+    } finally {
+        document.close()
     }
 }

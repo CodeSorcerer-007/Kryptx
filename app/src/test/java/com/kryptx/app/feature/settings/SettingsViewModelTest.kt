@@ -4,6 +4,8 @@ import com.kryptx.app.core.database.AppThemeMode
 import com.kryptx.app.core.security.VaultSessionManager
 import com.kryptx.app.fake.FakePreferencesRepository
 import com.kryptx.app.fake.FakeVaultRepository
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -195,5 +197,49 @@ class SettingsViewModelTest {
         viewModel.refreshActivityLog()
         viewModel.clearActivityLog()
         assertTrue(viewModel.activityEvents.value.isEmpty())
+    }
+
+    @Test
+    fun encryptedOrInvalidFilesCannotFallThroughToPlaintext() = runTest(testDispatcher) {
+        for (password in listOf("", "wrong")) {
+            val mixed = """{"ciphertextBase64":"invalid","items":[{"name":"unwanted"}]}""".toByteArray()
+            val result = CompletableDeferred<Int>()
+            viewModel.importFromBytes(mixed, password) { result.complete(it) }
+            assertEquals(0, result.await())
+            assertTrue(mixed.all { it == 0.toByte() })
+        }
+        assertTrue(fakeVaultRepository.getItems().first().isEmpty())
+    }
+
+    @Test
+    fun importHandlesUnicodeAndRejectsMalformedUtf8() = runTest(testDispatcher) {
+        suspend fun load(bytes: ByteArray): Int {
+            val result = CompletableDeferred<Int>()
+            viewModel.importFromBytes(bytes, "") { result.complete(it) }
+            return result.await()
+        }
+        val valid = "name,password\nExample,⭐".toByteArray()
+        assertEquals(0, load(valid.copyOf(valid.size - 1)))
+        assertEquals(1, load(valid))
+        assertTrue(valid.all { it == 0.toByte() })
+        assertEquals("⭐", fakeVaultRepository.getItems().first().single().password)
+    }
+
+    @Test
+    fun refusesBlankExportPassphrasesAndLockedPlaintextExport() = runTest(testDispatcher) {
+        org.junit.Assert.assertNull(viewModel.exportEncryptedBackup(""))
+        org.junit.Assert.assertNull(viewModel.exportOfflineWebVault("   "))
+        org.junit.Assert.assertNull(viewModel.exportPlaintextCsv())
+    }
+
+    @Test
+    fun separatePrintRunsCannotBeMixed() {
+        val label = "kryptx://recovery?vault=personal"
+        val first = viewModel.splitRecoveryPayloadIntoShards(label, 2, 3)
+        val second = viewModel.splitRecoveryPayloadIntoShards(label, 2, 3)
+        assertEquals(label, viewModel.reconstructRecoveryPayloadFromShards(listOf(first[0], first[2])))
+        org.junit.Assert.assertThrows(IllegalArgumentException::class.java) {
+            viewModel.reconstructRecoveryPayloadFromShards(listOf(first[0], second[1]))
+        }
     }
 }

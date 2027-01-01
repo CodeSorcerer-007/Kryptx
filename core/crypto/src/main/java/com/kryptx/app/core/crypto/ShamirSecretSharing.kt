@@ -3,21 +3,12 @@ package com.kryptx.app.core.crypto
 import java.security.SecureRandom
 import java.util.zip.CRC32
 
-/**
- * Enterprise Shamir's Secret Sharing (SLIP-0039 / SSS compliant) over Galois Field GF(2^8).
- *
- * Mathematically sound threshold secret sharing over GF(256) with irreducible polynomial
- * P(x) = x^8 + x^4 + x^3 + x + 1 (0x11B, AES standard polynomial).
- *
- * Allows splitting any sensitive master cryptographic seed, recovery token, or vault key
- * into N distributed shares such that any K shares (K <= N) reconstruct the secret exactly,
- * while any K-1 shares leak zero mathematical information about the original secret.
- */
+/** A share in Kryptx's KSS1 format. The identifier binds cards from the same print run. */
 data class ShamirShare(
     val threshold: Int,
     val totalShares: Int,
     val index: Int,            // 1-based index (x-coordinate in GF(256))
-    val identifier: ByteArray, // 8-byte vault identifier tag for binding verification
+    val identifier: ByteArray, // 8-byte identifier for the set of shares
     val data: ByteArray        // y-coordinates (share payload)
 ) {
     init {

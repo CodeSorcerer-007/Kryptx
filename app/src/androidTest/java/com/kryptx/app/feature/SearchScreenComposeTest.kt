@@ -4,6 +4,9 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasTestTag
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.kryptx.app.fake.FakeClipboardSecurityManager
 import com.kryptx.app.fake.FakeVaultRepository
@@ -56,7 +59,11 @@ class SearchScreenComposeTest {
             )
         }
 
-        composeTestRule.onNodeWithTag("search_input_field").performTextInput("github.com")
+        composeTestRule.onNode(hasSetTextAction() and hasAnyAncestor(hasTestTag("search_input_field")))
+            .performTextInput("github.com")
+        composeTestRule.waitUntil(5_000) {
+            viewModel.query.value == "github.com" && !viewModel.isSearching.value
+        }
         composeTestRule.onNodeWithTag("search_empty_state").assertIsDisplayed()
     }
 }

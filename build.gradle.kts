@@ -6,3 +6,18 @@ plugins {
   alias(libs.plugins.kotlin.serialization) apply false
   alias(libs.plugins.roborazzi) apply false
 }
+
+// The aggregate report needs execution data from the library tests as well as the app.
+subprojects {
+    pluginManager.withPlugin("com.android.library") {
+        pluginManager.apply("jacoco")
+        val version = rootProject.libs.versions.jacoco.get()
+        extensions.configure<org.gradle.testing.jacoco.plugins.JacocoPluginExtension> {
+            toolVersion = version
+        }
+        extensions.configure<com.android.build.api.dsl.LibraryExtension> {
+            testCoverage.jacocoVersion = version
+            buildTypes.named("debug") { enableUnitTestCoverage = true }
+        }
+    }
+}

@@ -44,57 +44,30 @@ class SearchViewModel(
         _query.debounce(300),
         _selectedFilter
     ) { items, queryText, filter ->
-        var list = items
-        val q = queryText.trim().lowercase()
+        if (items.isEmpty()) return@combine emptyList()
+        if (queryText.isBlank() && filter == null) return@combine items
 
-        // ── Structural chip filters ──────────────────────────────────────────
-        if (filter == "FAVORITES") {
-            list = list.filter { it.isFavorite }
-        } else if (filter == "WEAK") {
-            list = list.filter {
-                it.type == ItemType.LOGIN &&
-                        it.password.isNotBlank() &&
-                        EntropyCalculator.analyze(it.password).strength.let { s ->
-                            s == EntropyCalculator.StrengthScore.VERY_WEAK || s == EntropyCalculator.StrengthScore.WEAK
-                        }
-            }
-        } else if (filter != null) {
-            val type = ItemType.entries.firstOrNull { it.name == filter }
-            if (type != null) list = list.filter { it.type == type }
+        val parsed = queryText.takeIf { it.isNotBlank() }?.let(SearchQueryParser::parse)
+        val candidateIds = parsed?.textTokens?.takeIf { it.isNotEmpty() }?.let {
+            vaultRepository.queryByBlindIndex(it.joinToString(" "))
         }
-
-        if (q.isNotBlank()) {
-            val parsed = SearchQueryParser.parse(q)
-
-            // ── HMAC blind index fast-path ───────────────────────────────────
-            // If the query has free-text tokens, use the DB blind index to pre-filter
-            // to matching item IDs, then apply the remaining structured filters in-memory.
-            // Falls back to pure in-memory scan if the index is unavailable (locked vault,
-            // index not yet built, or structured-only query with no text tokens).
-            val candidateIds: Set<String>? = if (parsed.textTokens.isNotEmpty()) {
-                vaultRepository.queryByBlindIndex(parsed.textTokens.joinToString(" "))
-            } else {
-                null  // Structured-only query — no blind index needed
-            }
-
-            list = if (candidateIds != null) {
-                // Intersect in-memory list with DB blind index results, then apply structured and token filters
-                val idFilteredList = list.filter { it.id in candidateIds }
-                // Re-evaluate full filters on candidate set to ensure exact substring match and zero hash collision false positives
-                idFilteredList.filter { item ->
-                    SearchQueryParser.matches(item, parsed)
-                }
-            } else {
-                // Pure in-memory fallback — handles structured-only queries or locked vault
-                SearchQueryParser.filter(list, q)
-            }
+        val type = ItemType.entries.firstOrNull { it.name == filter }
+        items.filter { item ->
+            // Check cheap conditions before matching text or estimating password strength.
+            if (candidateIds != null && item.id !in candidateIds) return@filter false
+            if (type != null && item.type != type) return@filter false
+            if (filter == "FAVORITES" && !item.isFavorite) return@filter false
+            if (parsed != null && !SearchQueryParser.matches(item, parsed)) return@filter false
+            if (filter != "WEAK") return@filter true
+            if (item.type != ItemType.LOGIN || item.password.isBlank()) return@filter false
+            val strength = EntropyCalculator.analyze(item.password).strength
+            strength == EntropyCalculator.StrengthScore.VERY_WEAK ||
+                strength == EntropyCalculator.StrengthScore.WEAK
         }
-
-        list
     }
     .onEach { _isSearching.value = false }
     .flowOn(kotlinx.coroutines.Dispatchers.Default)
-    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(replayExpirationMillis = 0), emptyList())
 
     fun onQueryChanged(newQuery: String) {
         if (_query.value != newQuery) {

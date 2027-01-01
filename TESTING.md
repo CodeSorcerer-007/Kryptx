@@ -1,6 +1,6 @@
 # Kryptx — Physical Device Testing Guide
 
-Unit tests cover pure logic (crypto, entropy, generator, TOTP, breach detection, autofill domain matching).
+JVM tests cover logic and selected Compose interactions. Run device checks on an isolated vault with disposable sample data.
 The following features require physical device testing before shipping to the Play Store.
 
 ---
@@ -9,7 +9,7 @@ The following features require physical device testing before shipping to the Pl
 
 **What to test**
 - Fingerprint unlock on a device with a registered fingerprint
-- Face unlock on a device with Face ID/unlock configured
+- Face unlock on an Android device supporting the required biometric strength
 - Re-enroll biometrics, then verify the vault key is invalidated and the app correctly prompts to re-enroll via master password
 - Verify StrongBox Keymaster is used on a Pixel 3+ (visible in Security Diagnostics screen)
 - Verify parallel ECDH P-256 key agreement wrapping initializes and authenticates cleanly
@@ -65,6 +65,8 @@ The following features require physical device testing before shipping to the Pl
 - Save-new-credentials prompt appears after form submission
 
 ---
+
+Check two logins with the same domain and different usernames. Save a change for one account while unlocked, then repeat after locking and unlocking. Confirm the other login is unchanged. Verify that forms with only a username or an unrelated text input never receive a password. Open two requests and check that each returns to the intended form.
 
 ## 4. Proactive Memory Pressure & Zeroization
 
@@ -170,11 +172,14 @@ cd app/src/main/rust/kryptx_crypto && cargo test --verbose
 
 **What to test**
 - Export Encrypted Vault → SAF picker opens → save to Downloads → verify file exists and is non-zero bytes
-- Export CSV → SAF picker opens → verify file opens in a spreadsheet app
+- Cancel a save and simulate a write failure. Confirm neither produces a success message or successful export event.
+- Export CSV to a local folder and inspect it with a text editor. Reimport credentials with leading and trailing spaces, quotes and embedded newlines. Delete the plaintext test file afterward.
 - Import: use the saved `.kryptx` file with the correct password → verify all items restore
 - Import: use wrong password → verify error message, no items imported
 - Import Bitwarden JSON export
 - Import Google Passwords CSV export
+- Verify saved records survive an upgrade from an earlier database version. Confirm a failed batch leaves no partial records.
+- Generate two sets of recovery cards. Combine enough cards from one set and check that mixed sets are rejected. The reconstructed metadata cannot restore vault contents.
 
 ---
 

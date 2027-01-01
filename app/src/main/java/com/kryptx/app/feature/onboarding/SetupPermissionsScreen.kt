@@ -347,7 +347,7 @@ fun SetupPermissionsScreen(
     if (showCameraBlockedRationale) {
         KryptxPermissionRationaleDialog(
             icon = Icons.Default.CameraAlt,
-            title = "Camera Permission Required",
+            title = "Camera access",
             description = "Camera permission has been blocked by Android because it was previously declined. To scan QR codes and attach documents, please enable Camera access in App Settings.",
             privacyGuarantee = "Kryptx works 100% offline. Zero photos or videos ever leave your device.",
             confirmButtonText = "Open App Settings",
@@ -392,8 +392,8 @@ fun SetupPermissionsScreen(
         )
     }
 
-    // All required (non-optional) permissions are satisfied
-    val allCriticalGranted = hasCameraPermission &&
+    // Both runtime permissions are optional.
+    val allOptionalGranted = hasCameraPermission &&
             (!requiresNotificationPermission || hasNotificationPermission)
 
     Scaffold(
@@ -420,12 +420,12 @@ fun SetupPermissionsScreen(
                         .padding(horizontal = 20.dp, vertical = 10.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    if (!allCriticalGranted) {
+                    if (!allOptionalGranted) {
                         KryptxPrimaryButton(
-                            text = "Grant In-App Permissions",
+                            text = "Request permissions",
                             containerColor = KryptxBlue,
                             contentColor = Color.White,
-                            height = 46.dp,
+                            height = 48.dp,
                             fontSize = 15.sp,
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -440,7 +440,7 @@ fun SetupPermissionsScreen(
                             modifier = Modifier.testTag("skip_permissions_button")
                         ) {
                             Text(
-                                text = "Skip for Now & Continue to Master Key →",
+                                text = "Skip for now",
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -448,10 +448,10 @@ fun SetupPermissionsScreen(
                         }
                     } else {
                         KryptxPrimaryButton(
-                            text = "Continue to Master Key →",
+                            text = "Continue",
                             containerColor = KryptxBlue,
                             contentColor = Color.White,
-                            height = 46.dp,
+                            height = 48.dp,
                             fontSize = 15.sp,
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -488,7 +488,7 @@ fun SetupPermissionsScreen(
             Spacer(modifier = Modifier.height(6.dp))
 
             Text(
-                text = "System Setup & Permissions",
+                text = "Optional permissions",
                 fontSize = 20.sp,
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.onSurface,
@@ -496,7 +496,7 @@ fun SetupPermissionsScreen(
             )
 
             Text(
-                text = "Configure device hardware and Android integrations. Everything runs 100% offline with zero cloud telemetry.",
+                text = "Choose what to allow. You can create a vault without granting any permissions and change these settings later.",
                 fontSize = 13.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = 4.dp, bottom = 12.dp),
@@ -507,10 +507,10 @@ fun SetupPermissionsScreen(
             // ── 1. Camera ──────────────────────────────────────────────────────
             SetupPermissionItemCard(
                 title = "Camera Access",
-                badgeText = if (hasCameraPermission) "Granted" else "Required",
+                badgeText = if (hasCameraPermission) "Granted" else "Optional",
                 isPositive = hasCameraPermission,
                 icon = Icons.Default.CameraAlt,
-                description = "Used exclusively in RAM to scan 2FA TOTP QR codes and capture encrypted document attachments. Zero unencrypted photos ever touch external storage.",
+                description = "Scan QR codes and take photos for vault attachments.",
                 action = {
                     if (!hasCameraPermission) {
                         Row(
@@ -559,7 +559,7 @@ fun SetupPermissionsScreen(
                     badgeText = if (hasNotificationPermission) "Active" else "Recommended",
                     isPositive = hasNotificationPermission,
                     icon = Icons.Default.Notifications,
-                    description = "Allows Kryptx to show a local reminder when clipboard auto-clear fires. Zero remote notifications, push servers, or analytics — strictly on-device.",
+                    description = "Show a local notification when Kryptx clears the clipboard.",
                     action = {
                         if (!hasNotificationPermission) {
                             Row(
@@ -641,11 +641,11 @@ fun SetupPermissionsScreen(
 
             // ── 5. Zero-Network Guarantee ─────────────────────────────────────
             SetupPermissionItemCard(
-                title = "Zero-Network Security",
-                badgeText = "Air-Gapped",
+                title = "Offline storage",
+                badgeText = "Offline",
                 isPositive = true,
                 icon = Icons.Default.Shield,
-                description = "Kryptx declares 0 internet permissions in its Android manifest. The OS guarantees complete network isolation with zero outbound sockets.",
+                description = "Kryptx does not request internet access. Choose where you save backups carefully, since other apps may sync them.",
                 action = null
             )
 

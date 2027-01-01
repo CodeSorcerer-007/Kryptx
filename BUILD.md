@@ -101,7 +101,7 @@ Kryptx uses an air-gapped multi-module architecture:
 ### Compiling Debug APK
 ```bash
 ./gradlew assembleDebug
-# Output: app/build/outputs/apk/debug/Kryptx-Security-Debug.apk
+# Output: app/build/outputs/apk/debug/app-universal-debug.apk
 ```
 
 ### Compiling Release APK & Bundle
@@ -115,20 +115,19 @@ Kryptx uses an air-gapped multi-module architecture:
 
 ---
 
-## 🔒 Security Invariants Verified at Build Time
+## Verification
 
-1. **Zero-Network Permission Gate:**
-   `app/src/main/AndroidManifest.xml` must never declare `android.permission.INTERNET`.
-   The CI pipeline enforces this check on every pull request and commit:
-   ```bash
-   ! grep -q "android.permission.INTERNET" app/src/main/AndroidManifest.xml
-   ```
+CI checks the source and merged debug manifests for Internet, network state and Wi-Fi state permissions. The merged file includes declarations from dependencies.
 
-2. **Code Coverage Hard Gate:**
-   JaCoCo test coverage verification requires $\ge 70\%$ instruction coverage across debug builds.
-   ```bash
-   ./gradlew :app:jacocoTestReport :app:jacocoTestCoverageVerification
-   ```
+```bash
+./gradlew :app:processDebugMainManifest
+manifest=app/build/intermediates/merged_manifest/debug/processDebugMainManifest/AndroidManifest.xml
+test -s "$manifest" && ! grep -E 'android[.]permission[.](INTERNET|ACCESS_NETWORK_STATE|ACCESS_WIFI_STATE)' "$manifest"
+```
 
-3. **Deterministic Nonces:**
-   All cryptographic operations enforce NIST SP 800-38D §8.2.1 deterministic IV generation with hardware-isolated keys.
+JaCoCo checks **70% instruction coverage for the app module**. The aggregate report includes all four core modules and is informational. The [current results](docs/TEST_COVERAGE.md) are below the app threshold, so verification fails even when the tests pass.
+
+```bash
+./gradlew testDebugUnitTest :app:jacocoTestReport :app:aggregatedCoverageReport
+./gradlew :app:jacocoTestCoverageVerification
+```

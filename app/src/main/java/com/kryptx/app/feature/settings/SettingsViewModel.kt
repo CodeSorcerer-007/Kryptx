@@ -14,6 +14,8 @@ import com.kryptx.app.core.model.EncryptedBackupPayload
 import com.kryptx.app.core.security.ActivityEvent
 import com.kryptx.app.core.security.ActivityLogManager
 import com.kryptx.app.core.security.VaultSessionManager
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -22,6 +24,8 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.decodeFromJsonElement
 
 class SettingsViewModel(
     private val preferencesRepository: IPreferencesRepository,
@@ -67,7 +71,11 @@ class SettingsViewModel(
 
     fun splitRecoveryPayloadIntoShards(payload: String, threshold: Int, totalShares: Int): List<ShamirShare> {
         val bytes = payload.toByteArray(Charsets.UTF_8)
-        return ShamirSecretSharing.split(bytes, threshold = threshold, totalShares = totalShares)
+        return try {
+            ShamirSecretSharing.split(bytes, threshold = threshold, totalShares = totalShares)
+        } finally {
+            SecureMemory.wipe(bytes)
+        }
     }
 
     fun reconstructRecoveryPayloadFromShards(shares: List<ShamirShare>): String {
@@ -365,13 +373,14 @@ class SettingsViewModel(
     }
 
     suspend fun exportEncryptedBackup(password: CharArray): ByteArray? {
+        if (password.none { !it.isWhitespace() }) return null
         val chars = password.copyOf()
         return try {
             val result = vaultRepository.exportEncryptedBackup(chars)
             result.getOrNull()?.let { payload ->
-                activityLogManager?.logEvent("Backup", "Exported encrypted vault backup")
-                json.encodeToString(EncryptedBackupPayload.serializer(), payload)
-                    .toByteArray(Charsets.UTF_8)
+                withContext(Dispatchers.Default) {
+                    json.encodeToString(EncryptedBackupPayload.serializer(), payload).toByteArray(Charsets.UTF_8)
+                }
             }
         } finally {
             SecureMemory.wipe(chars)
@@ -389,21 +398,30 @@ class SettingsViewModel(
 
     suspend fun exportPlaintextCsv(): ByteArray? {
         return try {
+            if (!sessionManager.isUnlocked.value) return null
             val items = vaultRepository.getItems().first()
-            activityLogManager?.logEvent("Security", "WARNING: Exported plaintext CSV backup")
-            VaultExporter.exportToCsv(items).toByteArray(Charsets.UTF_8)
+            withContext(Dispatchers.Default) {
+                VaultExporter.exportToCsv(items).toByteArray(Charsets.UTF_8)
+            }
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: Exception) {
             null
         }
     }
 
     suspend fun exportOfflineWebVault(password: CharArray): ByteArray? {
+        if (password.none { !it.isWhitespace() }) return null
         val chars = password.copyOf()
         return try {
+            if (!sessionManager.isUnlocked.value) return null
             val items = vaultRepository.getItems().first()
-            activityLogManager?.logEvent("Backup", "Exported sovereign offline Web Vault (.html)")
-            com.kryptx.app.core.migration.OfflineWebVaultGenerator.generateOfflineHtml(items, chars)
-                .toByteArray(Charsets.UTF_8)
+            withContext(Dispatchers.Default) {
+                com.kryptx.app.core.migration.OfflineWebVaultGenerator.generateOfflineHtml(items, chars)
+                    .toByteArray(Charsets.UTF_8)
+            }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             null
         } finally {
@@ -423,44 +441,61 @@ class SettingsViewModel(
     suspend fun exportSignedPostQuantumArchive(): ByteArray? {
         return try {
             val result = vaultRepository.exportSignedPostQuantumArchive()
-            result.getOrNull()?.also {
-                activityLogManager?.logEvent("Backup", "Exported Post-Quantum ML-KEM/ML-DSA Vault Archive (.kpqc)")
-            }
+            result.getOrNull()
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: Exception) {
             null
         }
     }
 
-    fun importContent(content: String, password: CharArray?, onResult: (count: Int) -> Unit) {
-        val passCopy = password?.copyOf()
-        viewModelScope.launch {
-            try {
-                // Check if encrypted backup
-                if (content.contains("ciphertextBase64") && passCopy != null && passCopy.isNotEmpty()) {
-                    try {
-                        val payload = json.decodeFromString<EncryptedBackupPayload>(content)
-                        val result = vaultRepository.importEncryptedBackup(payload, passCopy)
-                        onResult(result.getOrDefault(0))
-                        return@launch
-                    } catch (_: Throwable) {
-                        // Fallthrough to plain importer
-                    }
-                }
-
-                // Plain CSV/JSON importer (Bitwarden, 1Password, Google, etc.)
-                val parsedItems = VaultImporter.importAutoDetect(content)
-                val result = vaultRepository.importItems(parsedItems)
-                val count = result.getOrDefault(0)
-                if (count > 0) {
-                    activityLogManager?.logEvent("Backup", "Imported $count items into vault")
-                }
-                onResult(count)
-            } catch (_: Throwable) {
-                onResult(0)
-            } finally {
-                passCopy?.let { SecureMemory.wipe(it) }
+    private suspend fun importText(content: String, password: CharArray?): Int {
+        val clean = VaultImporter.cleanContent(content)
+        val items = if (clean.startsWith("{")) {
+            val root = json.parseToJsonElement(clean) as? JsonObject ?: return 0
+            // A malformed or locked encrypted archive must never fall back to a plaintext import.
+            if ("ciphertextBase64" in root || "header" in root) {
+                if (password == null || password.isEmpty()) return 0
+                val payload = json.decodeFromJsonElement<EncryptedBackupPayload>(root)
+                return vaultRepository.importEncryptedBackup(payload, password).getOrDefault(0)
             }
+            VaultImporter.importJson(root)
+        } else {
+            VaultImporter.importAutoDetect(content)
         }
+        if (items.isEmpty()) return 0
+        return vaultRepository.importItems(items).getOrDefault(0)
+    }
+
+    private fun runImport(
+        password: CharArray?,
+        onResult: (Int) -> Unit,
+        input: ByteArray? = null,
+        operation: suspend (CharArray?) -> Int
+    ) {
+        val pass = password?.copyOf()
+        viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            var started = false
+            val count = try {
+                withContext(Dispatchers.Default) {
+                    started = true
+                    operation(pass)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                0
+            } finally {
+                if (!started) SecureMemory.wipe(input)
+                SecureMemory.wipe(pass)
+            }
+            if (count > 0) activityLogManager?.logEvent("Backup", "Imported $count items into vault")
+            onResult(count)
+        }
+    }
+
+    fun importContent(content: String, password: CharArray?, onResult: (count: Int) -> Unit) {
+        runImport(password, onResult) { pass -> importText(content, pass) }
     }
 
     fun importContent(content: String, password: String?, onResult: (count: Int) -> Unit) {
@@ -472,27 +507,25 @@ class SettingsViewModel(
         }
     }
 
+    /** Takes ownership of the selected file buffer and clears it after decoding. */
     fun importFromBytes(bytes: ByteArray, password: CharArray?, onResult: (count: Int) -> Unit) {
-        // Detect binary Post-Quantum Vault Archive (.kpqc) starting with "KPQC" magic bytes
-        if (bytes.size >= 4 &&
-            bytes[0] == 'K'.code.toByte() &&
-            bytes[1] == 'P'.code.toByte() &&
-            bytes[2] == 'Q'.code.toByte() &&
-            bytes[3] == 'C'.code.toByte()
-        ) {
-            viewModelScope.launch {
-                val result = vaultRepository.importSignedPostQuantumArchive(bytes)
-                val count = result.getOrDefault(0)
-                if (count > 0) {
-                    activityLogManager?.logEvent("Backup", "Imported $count items from Post-Quantum Vault Archive")
+        runImport(password, onResult, bytes) { pass ->
+            if (bytes.size >= 4 && bytes[0] == 'K'.code.toByte() && bytes[1] == 'P'.code.toByte() &&
+                bytes[2] == 'Q'.code.toByte() && bytes[3] == 'C'.code.toByte()) {
+                try {
+                    vaultRepository.importSignedPostQuantumArchive(bytes).getOrDefault(0)
+                } finally {
+                    SecureMemory.wipe(bytes)
                 }
-                onResult(count)
+            } else {
+                val text = try {
+                    bytes.decodeToString(throwOnInvalidSequence = true)
+                } finally {
+                    SecureMemory.wipe(bytes)
+                }
+                importText(text, pass)
             }
-            return
         }
-
-        val content = bytes.toString(Charsets.UTF_8)
-        importContent(content, password, onResult)
     }
 
     fun importFromBytes(bytes: ByteArray, password: String?, onResult: (count: Int) -> Unit) {

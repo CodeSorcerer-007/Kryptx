@@ -27,7 +27,7 @@ import javax.crypto.spec.SecretKeySpec
  *
  * ## Query model
  * A free-text search query is tokenised with the same rules as indexing (alphanumeric,
- * lowercase, prefix expansion 2–12 chars) and each token is HMACed.  A single SQL query
+ * lowercase, prefixes of 3–7 characters) and each token is HMACed.  A single SQL query
  * then returns all `item_id` values that have **all** query HMACs present in their token
  * set.  Structured filters (`is:weak`, `type:login`, etc.) are still evaluated in-memory
  * by [SearchQueryParser] against the fully-decrypted items already loaded in RAM.
@@ -220,9 +220,9 @@ class HmacSearchIndex {
     fun queryItemIds(db: SQLiteDatabase, query: String): Set<String>? {
         if (query.isBlank()) return null
 
-        val queryTokens = tokenise(query.trim().lowercase())
-            .filter { it.length >= MIN_TOKEN_LENGTH }
-            .distinct()
+        // Existing rows contain the full word and prefixes shorter than MAX_PREFIX_LENGTH.
+        // One indexed prefix per word suffices. The caller checks the full text in memory.
+        val queryTokens = tokenise(query.trim().lowercase(), queryOnly = true).toList()
 
         if (queryTokens.isEmpty()) return null
 
@@ -244,7 +244,7 @@ class HmacSearchIndex {
             // Multi-token: execute single grouped relational query matching all tokens via HAVING COUNT(DISTINCT token_hmac) = N
             val hmacs = queryTokens.map { hmacHex(key, it) }
             val placeholders = hmacs.joinToString(",") { "?" }
-            val sql = "SELECT $COL_ITEM_ID FROM $TABLE_SEARCH_TOKENS WHERE $COL_TOKEN_HMAC IN ($placeholders) GROUP BY $COL_ITEM_ID HAVING COUNT(DISTINCT $COL_TOKEN_HMAC) = ?"
+            val sql = "SELECT $COL_ITEM_ID FROM $TABLE_SEARCH_TOKENS WHERE $COL_TOKEN_HMAC IN ($placeholders) GROUP BY $COL_ITEM_ID HAVING COUNT(DISTINCT $COL_TOKEN_HMAC) = CAST(? AS INTEGER)"
             val args = (hmacs + queryTokens.size.toString()).toTypedArray()
             val ids = mutableSetOf<String>()
             db.rawQuery(sql, args).use { cursor ->
@@ -310,7 +310,7 @@ class HmacSearchIndex {
         return tokenise(raw)
     }
 
-    private fun tokenise(text: String): Set<String> {
+    private fun tokenise(text: String, queryOnly: Boolean = false): Set<String> {
         val set = HashSet<String>()
         val len = text.length
         var start = -1
@@ -321,7 +321,9 @@ class HmacSearchIndex {
             } else {
                 if (start != -1) {
                     val word = text.substring(start, i)
-                    if (word.length >= MIN_TOKEN_LENGTH) {
+                    if (queryOnly && word.length >= MIN_TOKEN_LENGTH) {
+                        set.add(word.take(MAX_PREFIX_LENGTH - 1))
+                    } else if (word.length >= MIN_TOKEN_LENGTH) {
                         set.add(word)
                         // Add every prefix from MIN_TOKEN_LENGTH up to MAX_PREFIX_LENGTH
                         val max = minOf(word.length, MAX_PREFIX_LENGTH)

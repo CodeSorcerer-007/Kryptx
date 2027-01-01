@@ -21,7 +21,7 @@ object KryptxDbMigrations {
 
     fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         // Version 2: Add performance indices on vault_items and decoy_vault_items.
-        if (oldVersion < 2) {
+        if (oldVersion < 2 && newVersion >= 2) {
             try {
                 db.execSQL("CREATE INDEX IF NOT EXISTS idx_vault_items_type ON $TABLE_VAULT_ITEMS($COL_TYPE)")
                 db.execSQL("CREATE INDEX IF NOT EXISTS idx_vault_items_updated ON $TABLE_VAULT_ITEMS($COL_UPDATED_AT DESC)")
@@ -35,11 +35,11 @@ object KryptxDbMigrations {
         }
 
         // Version 3: Add activity_log table.
-        if (oldVersion < 3) {
+        if (oldVersion < 3 && newVersion >= 3) {
             try {
                 db.execSQL(
                     """
-                    CREATE TABLE $TABLE_ACTIVITY_LOG (
+                    CREATE TABLE IF NOT EXISTS $TABLE_ACTIVITY_LOG (
                         $COL_ACT_ID INTEGER PRIMARY KEY AUTOINCREMENT,
                         $COL_ACT_TIMESTAMP INTEGER NOT NULL,
                         $COL_ACT_TYPE TEXT NOT NULL,
@@ -55,7 +55,7 @@ object KryptxDbMigrations {
         }
 
         // Version 4: Migrate any legacy stored ItemTypes to CUSTOM
-        if (oldVersion < 4) {
+        if (oldVersion < 4 && newVersion >= 4) {
             try {
                 db.execSQL("UPDATE $TABLE_VAULT_ITEMS SET $COL_TYPE = 'CUSTOM' WHERE $COL_TYPE IN ('SSH_KEY', 'CRYPTO_WALLET', 'BANK_ACCOUNT')")
             } catch (e: Exception) {
@@ -67,7 +67,7 @@ object KryptxDbMigrations {
         // Version 5: Add HMAC blind search index table.
         // Token population happens lazily on the next unlock/save — the HmacSearchIndex
         // rebuilds itself from scratch on vault unlock if the table is empty.
-        if (oldVersion < 5) {
+        if (oldVersion < 5 && newVersion >= 5) {
             try {
                 db.execSQL(KryptxDbSchema.SQL_CREATE_TABLE_SEARCH_TOKENS)
                 db.execSQL("CREATE INDEX IF NOT EXISTS idx_search_tokens_hmac ON ${KryptxDbSchema.TABLE_SEARCH_TOKENS}(${KryptxDbSchema.COL_SRCH_TOKEN_HMAC})")

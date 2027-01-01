@@ -162,17 +162,17 @@ open class KryptxDatabaseHelper(
      */
     @Synchronized
     fun clearDatabaseKey() {
-        internalHelper?.close()
-        internalHelper = null
-        searchIndex.clearKey()
-        _itemsFlow.value = emptyList()
-        _trashFlow.value = emptyList()
+        try {
+            internalHelper?.close()
+        } finally {
+            internalHelper = null
+            searchIndex.clearKey()
+            _itemsFlow.value = emptyList()
+            _trashFlow.value = emptyList()
+        }
     }
 
-    fun close() {
-        internalHelper?.close()
-        internalHelper = null
-    }
+    fun close() = clearDatabaseKey()
 
     // Pass the SQLCipher key to all database accessors
     @get:com.kryptx.app.core.security.RequiresVaultKey
@@ -798,11 +798,11 @@ open class KryptxDatabaseHelper(
                     values,
                     SQLiteDatabase.CONFLICT_REPLACE
                 )
-                if (res != -1L) {
-                    successCount++
-                    // Update blind index inside the same transaction
-                    if (!item.isDeleted) searchIndex.upsertTokens(db, item)
-                }
+                check(res != -1L) { "Could not save all imported items" }
+                // Keep the search index in sync, including restores of soft-deleted records.
+                if (item.isDeleted) searchIndex.deleteTokens(db, item.id)
+                else searchIndex.upsertTokens(db, item)
+                successCount++
             }
             db.setTransactionSuccessful()
         } finally {

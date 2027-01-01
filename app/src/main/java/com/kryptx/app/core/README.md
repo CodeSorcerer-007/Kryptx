@@ -5,7 +5,7 @@ This package contains the application-layer infrastructure and UI foundations po
 > **Note on Multi-Module Architecture (ADR-008):**  
 > Headless domain services, data models, cryptographic primitives, and database helpers have been extracted into independent top-level Gradle subprojects:
 > - [`:core:model`](../../../../../../../../core/model/README.md) — Pure Kotlin immutable domain entities and payloads (zero Android framework dependencies)
-> - [`:core:crypto`](../../../../../../../../core/crypto) — Rust native UniFFI core, XChaCha20-Poly1305, AES-256-GCM, Argon2id, Shamir Secret Sharing (SLIP-0039), and post-quantum ML-KEM-768 / ML-DSA-65
+> - [`:core:crypto`](../../../../../../../../core/crypto) — Rust native UniFFI core, XChaCha20-Poly1305, AES-256-GCM, Argon2id, Shamir secret sharing (Kryptx KSS1 format), and post-quantum ML-KEM-768 / ML-DSA-65
 > - [`:core:database`](../../../../../../../../core/database) — SQLCipher page-level encrypted persistence and blind HMAC search index
 > - [`:core:security`](../../../../../../../../core/security) — Biometric auth, StrongBox Keystore, memory watchdog, clipboard security, and crash defense
 

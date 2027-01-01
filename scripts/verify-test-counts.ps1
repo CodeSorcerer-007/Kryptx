@@ -1,63 +1,28 @@
 #!/usr/bin/env pwsh
-# Kryptx Test Count Verification Script
-# Counts all JUnit test cases across all modules and validates against documentation
-
-Write-Host "`n=== Kryptx Test Count Verification ===" -ForegroundColor Cyan
-Write-Host "Analyzing test results from all modules...`n" -ForegroundColor Gray
-
-$modules = @(
-    @{Name="app"; Path="app"},
-    @{Name="core:crypto"; Path="core\crypto"},
-    @{Name="core:database"; Path="core\database"},
-    @{Name="core:model"; Path="core\model"},
-    @{Name="core:security"; Path="core\security"}
-)
-
+# Validate the full debug JVM test run. A filtered test run is insufficient.
+$ErrorActionPreference = 'Stop'
+$expectedCount = 756
 $grandTotal = 0
-$moduleResults = @()
+$unsuccessful = 0
 
-foreach ($module in $modules) {
-    $testResultsPath = Join-Path $module.Path "build\test-results\testDebugUnitTest"
-    
-    if (Test-Path $testResultsPath) {
-        $xmlFiles = Get-ChildItem -Path $testResultsPath -Filter "TEST-*.xml"
-        $moduleTotal = 0
-        
-        foreach ($xmlFile in $xmlFiles) {
-            $content = Get-Content $xmlFile.FullName -Raw
-            if ($content -match 'tests="(\d+)"') {
-                $moduleTotal += [int]$matches[1]
-            }
-        }
-        
-        $moduleResults += @{
-            Name = $module.Name
-            Count = $moduleTotal
-        }
-        
-        $grandTotal += $moduleTotal
-        
-        $color = if ($moduleTotal -gt 0) { "Green" } else { "Yellow" }
-        Write-Host "  $($module.Name.PadRight(20)) : $moduleTotal tests" -ForegroundColor $color
-    } else {
-        Write-Host "  $($module.Name.PadRight(20)) : No test results found" -ForegroundColor Yellow
+foreach ($module in 'app', 'core/crypto', 'core/database', 'core/model', 'core/security') {
+    $directory = Join-Path $PSScriptRoot "../$module/build/test-results/testDebugUnitTest"
+    $reports = Get-ChildItem -Path $directory -Filter "TEST-*.xml" -File
+    if (!$reports) { throw "Missing test results for $module" }
+    $count = 0
+    foreach ($report in $reports) {
+        [xml]$document = Get-Content -LiteralPath $report.FullName -Raw
+        $suite = $document.testsuite
+        $count += [int]$suite.tests
+        $unsuccessful += [int]$suite.failures + [int]$suite.errors + [int]$suite.skipped
     }
+    if (!$count) { throw "No tests ran in $module" }
+    Write-Host "$module ran $count tests"
+    $grandTotal += $count
 }
 
-Write-Host "`n  $('=' * 44)" -ForegroundColor Cyan
-Write-Host "  GRAND TOTAL              : $grandTotal tests" -ForegroundColor Green -BackgroundColor DarkGreen
-Write-Host "  $('=' * 44)`n" -ForegroundColor Cyan
-
-# Verify against expected count
-$expectedCount = 715
-if ($grandTotal -eq $expectedCount) {
-    Write-Host "Test count verified: $grandTotal matches expected $expectedCount" -ForegroundColor Green
-    exit 0
-} else {
-    Write-Host "X Test count mismatch: Expected $expectedCount, found $grandTotal" -ForegroundColor Red
-    Write-Host ""
-    Write-Host "Please update documentation in:" -ForegroundColor Yellow
-    Write-Host "  - README.md (badges and build section)" -ForegroundColor Gray
-    Write-Host "  - CHANGELOG.md (latest version section)" -ForegroundColor Gray
-    exit 1
+if ($unsuccessful) { throw "$unsuccessful tests failed, errored or were skipped" }
+if ($grandTotal -ne $expectedCount) {
+    throw "Expected $expectedCount tests and found $grandTotal. Check the full run against docs/TEST_COVERAGE.md."
 }
+Write-Host "All $grandTotal JVM tests passed."

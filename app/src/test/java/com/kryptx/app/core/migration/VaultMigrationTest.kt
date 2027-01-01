@@ -281,5 +281,29 @@ class VaultMigrationTest {
         assertTrue(item.identityAddress.contains("100 Security Way"))
         assertEquals("987-65-4321", item.identityIdNumber)
     }
-}
 
+    @Test
+    fun roundTripPreservesWhitespaceAndFavorites() {
+        val login = VaultItem(title = "Site", isFavorite = true, password = "  secret  ", username = " user ")
+        val restored = VaultImporter.importAutoDetect(VaultExporter.exportToCsv(listOf(login))).single()
+        assertTrue(restored.isFavorite)
+        assertEquals(login.password, restored.password)
+        assertEquals(login.username, restored.username)
+        assertEquals(" abc ", VaultImporter.importAutoDetect("name,password\nsite, abc ").single().password)
+    }
+
+    @Test
+    fun rejectsUnrecognizedOrTruncatedRecords() {
+        assertTrue(VaultImporter.importAutoDetect("X,Y\n1,2").isEmpty())
+        assertTrue(VaultImporter.importAutoDetect("name,password\nsite,secret\nbroken,\u0022unfinished").isEmpty())
+        assertTrue(VaultImporter.importAutoDetect("[{},{}]").isEmpty())
+        assertTrue(VaultImporter.importAutoDetect("""{"items":[{}]}""").isEmpty())
+    }
+
+    @Test
+    fun passwordHeaderHasPriorityOverTotpSecret() {
+        val item = VaultImporter.importCsv("name,otp_secret,password\nSite,OTP,Secret").single()
+        assertEquals("Secret", item.password)
+        assertEquals("OTP", item.totpSecret)
+    }
+}
