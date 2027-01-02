@@ -53,6 +53,14 @@ class KryptxApplication : Application(), KryptxDependencies {
         return com.kryptx.app.core.security.AutofillStagingManager.pollNext()
     }
 
+    fun peekPendingAutofill(): com.kryptx.app.core.security.AutofillStagingManager.PendingEntry? {
+        return com.kryptx.app.core.security.AutofillStagingManager.peekNext()
+    }
+
+    fun removePendingAutofill(entry: com.kryptx.app.core.security.AutofillStagingManager.PendingEntry): Boolean {
+        return com.kryptx.app.core.security.AutofillStagingManager.remove(entry)
+    }
+
     fun hasPendingAutofill(): Boolean {
         return com.kryptx.app.core.security.AutofillStagingManager.hasPending()
     }

@@ -63,4 +63,30 @@ class AutofillStagingManagerTest {
         assertEquals(0, AutofillStagingManager.pendingCount())
         assertNull(AutofillStagingManager.pollNext())
     }
+
+    @Test
+    fun testPeekKeepsEntryUntilRemovedByIdentity() {
+        val first = VaultItem(id = "p1", title = "First", password = "one")
+        val second = VaultItem(id = "p2", title = "Second", password = "two")
+        AutofillStagingManager.stage(first)
+        AutofillStagingManager.stage(second)
+
+        val peek1 = AutofillStagingManager.peekNext()
+        val peek2 = AutofillStagingManager.peekNext()
+        assertNotNull(peek1)
+        assertNotNull(peek2)
+        assertEquals("p1", peek1!!.item.id)
+        assertEquals("one", peek1.item.password)
+        assertEquals("p1", peek2!!.item.id)
+        assertEquals(2, AutofillStagingManager.pendingCount())
+
+        assertTrue(AutofillStagingManager.remove(peek1))
+        assertFalse(AutofillStagingManager.remove(peek2))
+        assertEquals(1, AutofillStagingManager.pendingCount())
+
+        val next = AutofillStagingManager.peekNext()
+        assertEquals("p2", next!!.item.id)
+        assertTrue(AutofillStagingManager.remove(next))
+        assertFalse(AutofillStagingManager.hasPending())
+    }
 }

@@ -145,8 +145,10 @@ class FakeVaultRepository : VaultRepository {
 
     override fun getItems(): Flow<List<VaultItem>> = _itemsFlow.asStateFlow()
 
-    /** Blind index not available in fakes — return null to trigger in-memory fallback. */
-    override fun queryByBlindIndex(query: String): Set<String>? = null
+    var blindIndexProvider: ((String) -> Set<String>?)? = null
+
+    /** Blind index not available in fakes by default — return null to trigger in-memory fallback. */
+    override fun queryByBlindIndex(query: String): Set<String>? = blindIndexProvider?.invoke(query)
 
     override fun getTrashItems(): Flow<List<VaultItem>> = _trashFlow.asStateFlow()
 

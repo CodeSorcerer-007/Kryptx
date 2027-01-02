@@ -1,7 +1,7 @@
 #!/usr/bin/env pwsh
 # Validate the full debug JVM test run. A filtered test run is insufficient.
 $ErrorActionPreference = 'Stop'
-$expectedCount = 756
+$expectedCount = 814
 $grandTotal = 0
 $unsuccessful = 0
 

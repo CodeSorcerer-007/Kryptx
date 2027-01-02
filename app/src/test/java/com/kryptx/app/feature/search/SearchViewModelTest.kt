@@ -101,4 +101,73 @@ class SearchViewModelTest {
         viewModel.selectFilter("FAVORITES")
         assertEquals(true, viewModel.isSearching.value)
     }
+
+    @Test
+    fun testIndexedSearchAgreesWithFullSearchAndExcludesSecrets() = kotlinx.coroutines.runBlocking {
+        val job = launch(kotlinx.coroutines.Dispatchers.Unconfined) { viewModel.searchResults.collect { } }
+        val longPrefix = "a".repeat(520)
+        val afterLimitWord = "uniquetokenafter512"
+        val digitalOcean = VaultItem(
+            id = "do_1",
+            title = "DigitalOcean",
+            type = ItemType.LOGIN,
+            username = "ops@example.com",
+            password = "HiddenSecretPassword999",
+            customFields = listOf(
+                com.kryptx.app.core.model.CustomField(
+                    label = "Recovery Code",
+                    value = "TopSecretCustomValue888",
+                    isSecured = true
+                )
+            )
+        )
+        val longNoteItem = VaultItem(
+            id = "note_1",
+            title = "Server Runbook",
+            type = ItemType.SECURE_NOTE,
+            notes = "$longPrefix $afterLimitWord"
+        )
+        fakeVaultRepository.saveItem(digitalOcean)
+        fakeVaultRepository.saveItem(longNoteItem)
+
+        // Simulate HmacSearchIndex behavior: only word prefixes and first 512 chars of notes are indexed.
+        val indexedTokens = mapOf(
+            "do_1" to setOf("dig", "digi", "digit", "digita", "digital", "digitalocean", "ops", "example", "com", "recovery", "code"),
+            "note_1" to setOf("ser", "serv", "serve", "server", "run", "runb", "runbo", "runboo", "runbook")
+        )
+        val simulatedIndex: (String) -> Set<String> = { q ->
+            val words = q.lowercase().split(Regex("[^a-z0-9]+")).filter { it.length >= 3 }
+            indexedTokens.filterValues { tokens -> words.all { w -> w in tokens } }.keys
+        }
+
+        val queries = listOf("ocean", afterLimitWord, "HiddenSecretPassword999", "TopSecretCustomValue888")
+
+        // Index unavailable
+        fakeVaultRepository.blindIndexProvider = null
+        val fullResults = mutableMapOf<String, List<String>>()
+        for (q in queries) {
+            viewModel.onQueryChanged(q)
+            val expected = if (q == "ocean") listOf("do_1")
+            else if (q == afterLimitWord) listOf("note_1")
+            else emptyList()
+            val results = viewModel.searchResults.awaitValue { it.map(VaultItem::id) == expected }
+            fullResults[q] = results.map(VaultItem::id)
+        }
+        assertEquals(listOf("do_1"), fullResults["ocean"])
+        assertEquals(listOf("note_1"), fullResults[afterLimitWord])
+        assertEquals(emptyList<String>(), fullResults["HiddenSecretPassword999"])
+        assertEquals(emptyList<String>(), fullResults["TopSecretCustomValue888"])
+
+        // Index enabled
+        fakeVaultRepository.blindIndexProvider = simulatedIndex
+        val indexedResults = mutableMapOf<String, List<String>>()
+        for (q in queries) {
+            viewModel.onQueryChanged(q)
+            // Wait for debounce window and emission to settle.
+            kotlinx.coroutines.delay(450)
+            indexedResults[q] = viewModel.searchResults.value.map(VaultItem::id)
+        }
+        assertEquals(fullResults, indexedResults)
+        job.cancel()
+    }
 }

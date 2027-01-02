@@ -107,7 +107,7 @@ Kryptx uses an air-gapped multi-module architecture:
 ### Compiling Release APK & Bundle
 ```bash
 ./gradlew assembleRelease bundleRelease copyReleaseApk copyReleaseBundle
-# Output: apk/Kryptx-v31-release.apk, apk/Kryptx-v31-release.aab
+# Output: apk/Kryptx-v32-release.apk, apk/Kryptx-v32-release.aab
 # Direct build outputs:
 #   app/build/outputs/apk/release/*.apk
 #   app/build/outputs/bundle/release/*.aab

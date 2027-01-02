@@ -7,9 +7,9 @@ Write-Host "Checking consistency across README, CHANGELOG, and docs...`n" -Foreg
 
 $errors = @()
 $ErrorActionPreference = 'Stop'
-$expectedTestCount = 756
-$expectedVersion = "2.5.1"
-$expectedVersionCode = 31
+$expectedTestCount = 814
+$expectedVersion = "2.5.2"
+$expectedVersionCode = 32
 
 # Files to check
 $files = @(

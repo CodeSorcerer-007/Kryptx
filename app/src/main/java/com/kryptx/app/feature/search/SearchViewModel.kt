@@ -48,13 +48,10 @@ class SearchViewModel(
         if (queryText.isBlank() && filter == null) return@combine items
 
         val parsed = queryText.takeIf { it.isNotBlank() }?.let(SearchQueryParser::parse)
-        val candidateIds = parsed?.textTokens?.takeIf { it.isNotEmpty() }?.let {
-            vaultRepository.queryByBlindIndex(it.joinToString(" "))
-        }
         val type = ItemType.entries.firstOrNull { it.name == filter }
         items.filter { item ->
-            // Check cheap conditions before matching text or estimating password strength.
-            if (candidateIds != null && item.id !in candidateIds) return@filter false
+            // Evaluate the full matcher over decrypted in-memory items so substring and
+            // long-note queries agree regardless of blind index coverage.
             if (type != null && item.type != type) return@filter false
             if (filter == "FAVORITES" && !item.isFavorite) return@filter false
             if (parsed != null && !SearchQueryParser.matches(item, parsed)) return@filter false

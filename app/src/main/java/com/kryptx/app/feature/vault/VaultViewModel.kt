@@ -13,7 +13,10 @@ import com.kryptx.app.core.security.IClipboardSecurityManager
 import com.kryptx.app.core.security.VaultSessionManager
 import com.kryptx.app.feature.autofill.loginToUpdate
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -31,7 +34,8 @@ class VaultViewModel(
     private val clipboardSecurityManager: IClipboardSecurityManager,
     private val attachmentManager: com.kryptx.app.core.security.IAttachmentManager? = null,
     private val preferencesRepository: com.kryptx.app.core.database.IPreferencesRepository? = null,
-    private val activityLogManager: ActivityLogManager? = null
+    private val activityLogManager: ActivityLogManager? = null,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO
 ) : ViewModel() {
 
     // Lazy-cached fallback for when attachmentManager is not injected (e.g. in tests).
@@ -95,13 +99,31 @@ class VaultViewModel(
         preferencesRepository?.setAutofillNudgeDismissed(true)
     }
 
+    private val pendingAutofillMutex = Mutex()
+
     fun checkAndSavePendingAutofill(app: com.kryptx.app.KryptxApplication) {
         if (!app.hasPendingAutofill()) return
-        viewModelScope.launch(Dispatchers.IO) {
+        viewModelScope.launch(ioDispatcher) {
+            drainPendingAutofill(
+                peekNext = app::peekPendingAutofill,
+                removeEntry = app::removePendingAutofill,
+                onSaved = { app.activityLogManager.logEvent("Autofill", "Saved pending login") }
+            )
+        }
+    }
+
+    internal suspend fun drainPendingAutofill(
+        peekNext: () -> com.kryptx.app.core.security.AutofillStagingManager.PendingEntry?,
+        removeEntry: (com.kryptx.app.core.security.AutofillStagingManager.PendingEntry) -> Boolean,
+        onSaved: () -> Unit = {}
+    ) {
+        pendingAutofillMutex.withLock {
             try {
                 while (sessionManager.isUnlocked.value && !sessionManager.isDecoy.value) {
-                    val pending = app.pollPendingAutofill() ?: break
+                    val entry = peekNext() ?: break
+                    val pending = entry.item
                     val items = vaultRepository.getItems().first()
+                    if (!sessionManager.isUnlocked.value || sessionManager.isDecoy.value) break
                     val match = loginToUpdate(items, pending.website, pending.username)
                     val now = System.currentTimeMillis()
                     val item = match?.copy(
@@ -109,12 +131,10 @@ class VaultViewModel(
                         updatedAt = now,
                         lastUsedAt = now
                     ) ?: pending
-                    if (!sessionManager.isUnlocked.value || sessionManager.isDecoy.value ||
-                        vaultRepository.saveItem(item).isError) {
-                        app.stagePendingAutofill(pending)
-                        break
-                    }
-                    app.activityLogManager.logEvent("Autofill", "Saved pending login")
+                    if (!sessionManager.isUnlocked.value || sessionManager.isDecoy.value) break
+                    if (vaultRepository.saveItem(item).isError) break
+                    removeEntry(entry)
+                    onSaved()
                 }
             } catch (e: CancellationException) {
                 throw e

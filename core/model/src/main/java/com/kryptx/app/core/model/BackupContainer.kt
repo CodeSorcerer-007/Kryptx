@@ -25,7 +25,7 @@ data class BackupHeader(
 ) {
     companion object {
         const val CURRENT_APP_NAME = "Kryptx"
-        const val CURRENT_APP_VERSION = "2.5.1"
+        const val CURRENT_APP_VERSION = "2.5.2"
         const val CURRENT_FORMAT_VERSION = 3
     }
 }

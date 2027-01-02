@@ -7,6 +7,8 @@ import com.kryptx.app.fake.FakeClipboardSecurityManager
 import com.kryptx.app.fake.FakeVaultRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.resetMain
@@ -571,6 +573,247 @@ class VaultViewModelTest {
 
         assertEquals("", viewModel.searchQuery.value)
         assertEquals(emptySet<String>(), viewModel.selectedItemIds.value)
+    }
+
+    private fun mockAutofillApp(): com.kryptx.app.KryptxApplication {
+        val app = org.mockito.Mockito.mock(com.kryptx.app.KryptxApplication::class.java)
+        val logManager = org.mockito.Mockito.mock(com.kryptx.app.core.security.ActivityLogManager::class.java)
+        org.mockito.Mockito.`when`(app.activityLogManager).thenReturn(logManager)
+        org.mockito.Mockito.`when`(app.hasPendingAutofill()).thenAnswer {
+            com.kryptx.app.core.security.AutofillStagingManager.hasPending()
+        }
+        org.mockito.Mockito.`when`(app.pollPendingAutofill()).thenAnswer {
+            com.kryptx.app.core.security.AutofillStagingManager.pollNext()
+        }
+        org.mockito.Mockito.`when`(app.peekPendingAutofill()).thenAnswer {
+            com.kryptx.app.core.security.AutofillStagingManager.peekNext()
+        }
+        val dummyEntry = org.mockito.Mockito.mock(com.kryptx.app.core.security.AutofillStagingManager.PendingEntry::class.java)
+        org.mockito.Mockito.`when`(app.removePendingAutofill(org.mockito.ArgumentMatchers.any(com.kryptx.app.core.security.AutofillStagingManager.PendingEntry::class.java) ?: dummyEntry)).thenAnswer { inv ->
+            com.kryptx.app.core.security.AutofillStagingManager.remove(inv.getArgument(0))
+        }
+        org.mockito.Mockito.doAnswer { inv ->
+            com.kryptx.app.core.security.AutofillStagingManager.stage(inv.getArgument(0))
+            null
+        }.`when`(app).stagePendingAutofill(org.mockito.ArgumentMatchers.any(VaultItem::class.java) ?: VaultItem(title = ""))
+        return app
+    }
+
+    @Test
+    fun testPendingAutofillSurvivesFailedReadAndRetriesOnce() = kotlinx.coroutines.runBlocking {
+        com.kryptx.app.core.security.AutofillStagingManager.clear()
+        val alice = VaultItem(id = "alice-1", title = "Example", type = ItemType.LOGIN, username = "alice", password = "oldAlicePassword", website = "https://example.com")
+        val bob = VaultItem(id = "bob-1", title = "Example", type = ItemType.LOGIN, username = "bob", password = "oldBobPassword", website = "https://example.com")
+        val pending = VaultItem(id = "pending-1", title = "Example", type = ItemType.LOGIN, username = "alice", password = "newAlicePassword", website = "https://example.com")
+
+        val baseRepo = FakeVaultRepository().apply {
+            saveItem(alice)
+            saveItem(bob)
+        }
+        var failRead = true
+        val savedIds = mutableListOf<String>()
+        val repo = object : com.kryptx.app.core.database.VaultRepository by baseRepo {
+            override fun getItems(): kotlinx.coroutines.flow.Flow<List<VaultItem>> = kotlinx.coroutines.flow.flow {
+                if (failRead) throw IllegalStateException("Simulated read failure")
+                emit(baseRepo.getItems().first())
+            }
+
+            override suspend fun saveItem(item: VaultItem): com.kryptx.app.core.model.KryptxResult<Unit> {
+                savedIds.add(item.id)
+                return baseRepo.saveItem(item)
+            }
+        }
+        val localSession = VaultSessionManager(testScope)
+        val localVm = VaultViewModel(repo, localSession, fakeClipboard)
+        val app = mockAutofillApp()
+
+        com.kryptx.app.core.security.AutofillStagingManager.stage(pending)
+        localSession.unlock(ByteArray(32) { 1 })
+
+        localVm.checkAndSavePendingAutofill(app)
+        // Wait for Dispatchers.IO work to complete
+        kotlinx.coroutines.delay(250)
+
+        assertTrue("Pending autofill must remain queued after failed read", com.kryptx.app.core.security.AutofillStagingManager.hasPending())
+        assertTrue("Nothing should be saved after failed read", savedIds.isEmpty())
+
+        // Retry with healthy read
+        failRead = false
+        localVm.checkAndSavePendingAutofill(app)
+        val deadline = System.currentTimeMillis() + 2000L
+        while (com.kryptx.app.core.security.AutofillStagingManager.hasPending() && System.currentTimeMillis() < deadline) {
+            kotlinx.coroutines.delay(20)
+        }
+
+        assertFalse("Pending autofill must be drained after successful save", com.kryptx.app.core.security.AutofillStagingManager.hasPending())
+        assertEquals(listOf("alice-1"), savedIds)
+        assertEquals("newAlicePassword", baseRepo.getItemById("alice-1")?.password)
+        assertEquals("oldBobPassword", baseRepo.getItemById("bob-1")?.password)
+        com.kryptx.app.core.security.AutofillStagingManager.clear()
+    }
+
+    @Test
+    fun testPendingAutofillNeverSavedInDecoySession() = kotlinx.coroutines.runBlocking {
+        com.kryptx.app.core.security.AutofillStagingManager.clear()
+        val pending = VaultItem(id = "pending-decoy", title = "Example", type = ItemType.LOGIN, username = "alice", password = "secretPassword", website = "https://example.com")
+        val savedIds = mutableListOf<String>()
+        val repo = object : com.kryptx.app.core.database.VaultRepository by fakeVaultRepository {
+            override suspend fun saveItem(item: VaultItem): com.kryptx.app.core.model.KryptxResult<Unit> {
+                savedIds.add(item.id)
+                return fakeVaultRepository.saveItem(item)
+            }
+        }
+        val localSession = VaultSessionManager(testScope)
+        val localVm = VaultViewModel(repo, localSession, fakeClipboard)
+        val app = mockAutofillApp()
+
+        com.kryptx.app.core.security.AutofillStagingManager.stage(pending)
+        localSession.unlock(ByteArray(32) { 2 }, isDecoy = true)
+
+        localVm.checkAndSavePendingAutofill(app)
+        kotlinx.coroutines.delay(200)
+
+        assertTrue("Decoy session must leave pending autofill queued", com.kryptx.app.core.security.AutofillStagingManager.hasPending())
+        assertTrue("Decoy session must never save pending login", savedIds.isEmpty())
+        com.kryptx.app.core.security.AutofillStagingManager.clear()
+    }
+
+    @Test
+    fun testPendingAutofillSurvivesCancelledSaveAndRetriesOnce() = runTest(testDispatcher) {
+        com.kryptx.app.core.security.AutofillStagingManager.clear()
+        val alice = VaultItem(id = "alice-cancel", title = "Example", type = ItemType.LOGIN, username = "alice", password = "oldAlicePassword", website = "https://example.com")
+        val bob = VaultItem(id = "bob-cancel", title = "Example", type = ItemType.LOGIN, username = "bob", password = "oldBobPassword", website = "https://example.com")
+        val pending = VaultItem(id = "pending-cancel", title = "Example", type = ItemType.LOGIN, username = "alice", password = "newAlicePassword", website = "https://example.com")
+
+        val baseRepo = FakeVaultRepository().apply {
+            saveItem(alice)
+            saveItem(bob)
+        }
+        val saveStarted = kotlinx.coroutines.CompletableDeferred<Unit>()
+        var blockSave = true
+        val savedIds = mutableListOf<String>()
+        val repo = object : com.kryptx.app.core.database.VaultRepository by baseRepo {
+            override suspend fun saveItem(item: VaultItem): com.kryptx.app.core.model.KryptxResult<Unit> {
+                if (blockSave) {
+                    saveStarted.complete(Unit)
+                    kotlinx.coroutines.awaitCancellation()
+                }
+                savedIds.add(item.id)
+                return baseRepo.saveItem(item)
+            }
+        }
+        val localSession = VaultSessionManager(testScope)
+        val localVm = VaultViewModel(repo, localSession, fakeClipboard, ioDispatcher = testDispatcher)
+        localSession.unlock(ByteArray(32) { 3 })
+        com.kryptx.app.core.security.AutofillStagingManager.stage(pending)
+
+        val saveJob = launch {
+            localVm.drainPendingAutofill(
+                peekNext = com.kryptx.app.core.security.AutofillStagingManager::peekNext,
+                removeEntry = com.kryptx.app.core.security.AutofillStagingManager::remove
+            )
+        }
+        saveStarted.await()
+        saveJob.cancel()
+        saveJob.join()
+
+        assertTrue("Cancelled save must leave entry queued", com.kryptx.app.core.security.AutofillStagingManager.hasPending())
+        assertTrue("No confirmed save should have happened before cancel", savedIds.isEmpty())
+
+        blockSave = false
+        var savedNotifications = 0
+        localVm.drainPendingAutofill(
+            peekNext = com.kryptx.app.core.security.AutofillStagingManager::peekNext,
+            removeEntry = com.kryptx.app.core.security.AutofillStagingManager::remove,
+            onSaved = { savedNotifications++ }
+        )
+        // Second call must be a no-op so the account is saved once.
+        localVm.drainPendingAutofill(
+            peekNext = com.kryptx.app.core.security.AutofillStagingManager::peekNext,
+            removeEntry = com.kryptx.app.core.security.AutofillStagingManager::remove,
+            onSaved = { savedNotifications++ }
+        )
+
+        assertFalse(com.kryptx.app.core.security.AutofillStagingManager.hasPending())
+        assertEquals(listOf("alice-cancel"), savedIds)
+        assertEquals(1, savedNotifications)
+        assertEquals("newAlicePassword", baseRepo.getItemById("alice-cancel")?.password)
+        assertEquals("oldBobPassword", baseRepo.getItemById("bob-cancel")?.password)
+        com.kryptx.app.core.security.AutofillStagingManager.clear()
+    }
+
+    @Test
+    fun testPendingAutofillSurvivesSaveErrorExceptionAndSessionSwitchToDecoy() = runTest(testDispatcher) {
+        com.kryptx.app.core.security.AutofillStagingManager.clear()
+        val alice = VaultItem(id = "alice-err", title = "Example", type = ItemType.LOGIN, username = "alice", password = "old", website = "https://example.com")
+        val pending = VaultItem(id = "pending-err", title = "Example", type = ItemType.LOGIN, username = "alice", password = "updated", website = "https://example.com")
+
+        val baseRepo = FakeVaultRepository().apply { saveItem(alice) }
+        val localSession = VaultSessionManager(testScope)
+        var mode = "error"
+        val savedIds = mutableListOf<String>()
+        val repo = object : com.kryptx.app.core.database.VaultRepository by baseRepo {
+            override fun getItems(): kotlinx.coroutines.flow.Flow<List<VaultItem>> = kotlinx.coroutines.flow.flow {
+                val items = baseRepo.getItems().first()
+                if (mode == "switch_decoy") {
+                    localSession.unlock(ByteArray(32) { 9 }, isDecoy = true)
+                }
+                emit(items)
+            }
+
+            override suspend fun saveItem(item: VaultItem): com.kryptx.app.core.model.KryptxResult<Unit> {
+                return when (mode) {
+                    "error" -> com.kryptx.app.core.model.KryptxResult.Error(
+                        com.kryptx.app.core.model.KryptxErrorType.DATABASE_ERROR,
+                        "write failed"
+                    )
+                    "throw" -> throw IllegalStateException("disk error")
+                    else -> {
+                        savedIds.add(item.id)
+                        baseRepo.saveItem(item)
+                    }
+                }
+            }
+        }
+        val localVm = VaultViewModel(repo, localSession, fakeClipboard, ioDispatcher = testDispatcher)
+        localSession.unlock(ByteArray(32) { 4 })
+        com.kryptx.app.core.security.AutofillStagingManager.stage(pending)
+
+        // Returned error
+        localVm.drainPendingAutofill(
+            com.kryptx.app.core.security.AutofillStagingManager::peekNext,
+            com.kryptx.app.core.security.AutofillStagingManager::remove
+        )
+        assertTrue(com.kryptx.app.core.security.AutofillStagingManager.hasPending())
+
+        // Thrown exception
+        mode = "throw"
+        localVm.drainPendingAutofill(
+            com.kryptx.app.core.security.AutofillStagingManager::peekNext,
+            com.kryptx.app.core.security.AutofillStagingManager::remove
+        )
+        assertTrue(com.kryptx.app.core.security.AutofillStagingManager.hasPending())
+
+        // Switches to decoy mid-read
+        mode = "switch_decoy"
+        localVm.drainPendingAutofill(
+            com.kryptx.app.core.security.AutofillStagingManager::peekNext,
+            com.kryptx.app.core.security.AutofillStagingManager::remove
+        )
+        assertTrue(com.kryptx.app.core.security.AutofillStagingManager.hasPending())
+        assertTrue(savedIds.isEmpty())
+
+        // Healthy real vault retry
+        mode = "ok"
+        localSession.unlock(ByteArray(32) { 4 }, isDecoy = false)
+        localVm.drainPendingAutofill(
+            com.kryptx.app.core.security.AutofillStagingManager::peekNext,
+            com.kryptx.app.core.security.AutofillStagingManager::remove
+        )
+        assertFalse(com.kryptx.app.core.security.AutofillStagingManager.hasPending())
+        assertEquals(listOf("alice-err"), savedIds)
+        assertEquals("updated", baseRepo.getItemById("alice-err")?.password)
+        com.kryptx.app.core.security.AutofillStagingManager.clear()
     }
 }
 

@@ -17,9 +17,9 @@
   <br>
   <a href="https://github.com/CodeSorcerer-007/Kryptx"><img src="https://img.shields.io/badge/Cryptography-ML--KEM--768%20%7C%20AES--256--GCM%20%7C%20Argon2id-00D4FF?style=for-the-badge&logo=shield&logoColor=white" alt="Post-Quantum Ready" /></a>
   <a href="https://github.com/CodeSorcerer-007/Kryptx"><img src="https://img.shields.io/badge/Network-No%20Internet%20permission-10B981?style=for-the-badge" alt="Zero Network" /></a>
-  <a href="https://github.com/CodeSorcerer-007/Kryptx/releases"><img src="https://img.shields.io/badge/Version-2.5.1%20(Code%2031)-FFB300?style=for-the-badge" alt="Version 2.5.1 (Code 31)" /></a>
-  <a href="https://github.com/CodeSorcerer-007/Kryptx"><img src="https://img.shields.io/badge/Tests-756%20JVM-00E676?style=for-the-badge&logo=android&logoColor=white" alt="756 JVM tests" /></a>
-  <a href="https://github.com/CodeSorcerer-007/Kryptx"><img src="https://img.shields.io/badge/Coverage-70%25%20target-00D4FF?style=for-the-badge&logo=shield&logoColor=white" alt="70% app instruction coverage target" /></a>
+  <a href="https://github.com/CodeSorcerer-007/Kryptx/releases"><img src="https://img.shields.io/badge/Version-2.5.2%20(Code%2032)-FFB300?style=for-the-badge" alt="Version 2.5.2 (Code 32)" /></a>
+  <a href="https://github.com/CodeSorcerer-007/Kryptx"><img src="https://img.shields.io/badge/Tests-814%20JVM-00E676?style=for-the-badge&logo=android&logoColor=white" alt="814 JVM tests" /></a>
+  <a href="https://github.com/CodeSorcerer-007/Kryptx"><img src="https://img.shields.io/badge/Coverage-71.77%25%20app-00D4FF?style=for-the-badge&logo=shield&logoColor=white" alt="71.77% app instruction coverage" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-blue?style=for-the-badge" alt="License" /></a>
 </p>
 
@@ -58,7 +58,7 @@ Kryptx stores logins, passkeys, cards, notes and one-time codes on your device. 
 | Session privacy | The app requests secure windows, locks the vault on inactivity and clears sensitive buffers where possible. A compromised device can still expose an unlocked vault. |
 | Emergency wipe | Removing keys and files cannot guarantee physical erasure from flash storage or remove previously exported copies. |
 
-See the [threat model](docs/THREAT_MODEL.md), [privacy policy](PRIVACY_POLICY.md) and [test results](docs/TEST_COVERAGE.md) for scope and limitations. The app module is below its 70% instruction coverage target.
+See the [threat model](docs/THREAT_MODEL.md), [privacy policy](PRIVACY_POLICY.md) and [test results](docs/TEST_COVERAGE.md) for scope and limitations. The app module meets its 70% instruction coverage target at 71.77%.
 
 ## Implementation
 
@@ -144,8 +144,8 @@ Configure release signing before running these commands.
 ./gradlew bundleRelease copyReleaseBundle
 ./gradlew assembleRelease copyReleaseApk
 ```
-* **Output Bundle**: `app/build/outputs/bundle/release/app-release.aab` (mirrored to `apk/Kryptx-v31-release.aab`)
-* **Output APK**: `app/build/outputs/apk/release/*universal*.apk` (mirrored to `apk/Kryptx-v31-release.apk`)
+* **Output Bundle**: `app/build/outputs/bundle/release/app-release.aab` (mirrored to `apk/Kryptx-v32-release.aab`)
+* **Output APK**: `app/build/outputs/apk/release/*universal*.apk` (mirrored to `apk/Kryptx-v32-release.apk`)
 * **ProGuard/R8 Mapping**: `app/build/outputs/mapping/release/mapping.txt`
 
 ---
@@ -179,12 +179,12 @@ When a release provides a checksum and provenance file, download both with the A
 
 ```bash
 # 1. Verify SHA-256 Checksum
-sha256sum -c apk/Kryptx-v31-release.apk.sha256
+sha256sum -c apk/Kryptx-v32-release.apk.sha256
 
 # 2. Verify SLSA Build Provenance using slsa-verifier
 # (The .intoto.jsonl provenance attestation is downloaded alongside the APK from GitHub Releases)
-slsa-verifier verify-artifact apk/Kryptx-v31-release.apk \
-  --provenance-path Kryptx-v31-release.apk.intoto.jsonl \
+slsa-verifier verify-artifact apk/Kryptx-v32-release.apk \
+  --provenance-path Kryptx-v32-release.apk.intoto.jsonl \
   --source-uri github.com/CodeSorcerer-007/Kryptx
 ```
 

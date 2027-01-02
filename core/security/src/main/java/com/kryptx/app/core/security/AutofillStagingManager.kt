@@ -82,6 +82,12 @@ object AutofillStagingManager {
         }
     }
 
+    class PendingEntry internal constructor(
+        internal val staged: EncryptedStagedItem,
+        val item: VaultItem
+    )
+
+    private val queueLock = Any()
     private val queue = ConcurrentLinkedQueue<EncryptedStagedItem>()
 
     fun stage(item: VaultItem) {
@@ -97,27 +103,71 @@ object AutofillStagingManager {
             }
         }
 
-        queue.offer(
-            EncryptedStagedItem(
-                id = item.id,
-                type = item.type,
-                title = item.title,
-                username = item.username,
-                encryptedPassword = encode(item.password),
-                website = item.website,
-                encryptedNotes = encode(item.notes),
-                customFields = item.customFields,
-                isFavorite = item.isFavorite,
-                createdAt = item.createdAt,
-                updatedAt = item.updatedAt,
-                lastUsedAt = item.lastUsedAt
-            )
+        val staged = EncryptedStagedItem(
+            id = item.id,
+            type = item.type,
+            title = item.title,
+            username = item.username,
+            encryptedPassword = encode(item.password),
+            website = item.website,
+            encryptedNotes = encode(item.notes),
+            customFields = item.customFields,
+            isFavorite = item.isFavorite,
+            createdAt = item.createdAt,
+            updatedAt = item.updatedAt,
+            lastUsedAt = item.lastUsedAt
         )
+        synchronized(queueLock) {
+            queue.offer(staged)
+        }
+    }
+
+    /** Returns the head entry without removing it so callers keep it queued until write confirmation. */
+    fun peekNext(): PendingEntry? {
+        while (true) {
+            val entry = synchronized(queueLock) {
+                val staged = queue.peek() ?: return null
+                try {
+                    PendingEntry(staged, staged.toVaultItem())
+                } catch (e: Exception) {
+                    // Never turn an unreadable entry into an empty password update.
+                    removeByReferenceLocked(staged)
+                    staged.wipe()
+                    SecurityLogger.error("AutofillStagingManager", "Unable to read pending login", e)
+                    null
+                }
+            }
+            if (entry != null) return entry
+        }
+    }
+
+    /** Removes and wipes [entry] only if that exact queued instance is still present. */
+    fun remove(entry: PendingEntry): Boolean {
+        val removed = synchronized(queueLock) {
+            removeByReferenceLocked(entry.staged)
+        }
+        if (removed) {
+            entry.staged.wipe()
+        }
+        return removed
+    }
+
+    private fun removeByReferenceLocked(target: EncryptedStagedItem): Boolean {
+        val iterator = queue.iterator()
+        while (iterator.hasNext()) {
+            if (iterator.next() === target) {
+                iterator.remove()
+                return true
+            }
+        }
+        return false
     }
 
     fun pollNext(): VaultItem? {
         while (true) {
-            val staged = queue.poll() ?: return null
+            val staged = synchronized(queueLock) {
+                queue.poll() ?: return null
+            }
             try {
                 return staged.toVaultItem()
             } catch (e: Exception) {
@@ -129,13 +179,15 @@ object AutofillStagingManager {
         }
     }
 
-    fun hasPending(): Boolean = !queue.isEmpty()
+    fun hasPending(): Boolean = synchronized(queueLock) { !queue.isEmpty() }
 
-    fun pendingCount(): Int = queue.size
+    fun pendingCount(): Int = synchronized(queueLock) { queue.size }
 
     fun clear() {
-        while (queue.isNotEmpty()) {
-            queue.poll()?.wipe()
+        synchronized(queueLock) {
+            while (queue.isNotEmpty()) {
+                queue.poll()?.wipe()
+            }
         }
     }
 }

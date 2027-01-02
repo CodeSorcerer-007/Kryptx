@@ -50,11 +50,14 @@ jobs:
           ./scripts/verify-test-counts.ps1
           ./scripts/validate-documentation.ps1
 
-      - name: Roborazzi Screenshot Regression in CI
+      # No reviewed baseline PNGs exist in the repository yet, so this step only captures
+      # review artifacts rather than running a screenshot regression comparison.
+      # Switch to :app:verifyRoborazziDebug and remove continue-on-error once baselines are committed.
+      - name: Capture Roborazzi Screenshots (No Baseline Comparison)
         continue-on-error: true
         run: |
-          echo "Executing Roborazzi Compose screenshot regression in headless Linux CI..."
-          ./gradlew :app:recordRoborazziDebug --no-daemon --stacktrace || true
+          echo "Recording Roborazzi Compose screenshots for review (no baseline comparison yet)..."
+          ./gradlew :app:recordRoborazziDebug --no-daemon --stacktrace
 
       - name: Upload Roborazzi Screenshot Artifacts
         uses: actions/upload-artifact@v4
@@ -163,7 +166,7 @@ jobs:
     name: Build Release APK
     runs-on: ubuntu-latest
     needs: [test, sast, rust-tests]  # Only build if unit tests, SAST, and Rust tests pass
-    if: (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master') && secrets.KRYPTX_KEYSTORE_BASE64 != ''
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master'
 
     steps:
       - name: Checkout repository
@@ -217,6 +220,7 @@ jobs:
           fi
 
       - name: Generate Release SHA-256 Checksums
+        if: env.SKIP_RELEASE_SIGNING != 'true'
         run: |
           for f in $(find app/build/outputs/apk/release/ -name "*.apk"); do
             sha256sum "$f" > "${f}.sha256"
@@ -228,6 +232,7 @@ jobs:
           done
 
       - name: Enforce Release Size Budgets (<= 25 MB Release APK / <= 35 MB AAB)
+        if: env.SKIP_RELEASE_SIGNING != 'true'
         run: |
           for f in $(find app/build/outputs/apk/release/ -name "*.apk"); do
             SIZE_BYTES=$(stat -c%s "$f" 2>/dev/null || stat -f%z "$f")
@@ -250,15 +255,18 @@ jobs:
           echo "All release binary size budget checks passed."
 
       - name: Generate SBOM
+        if: env.SKIP_RELEASE_SIGNING != 'true'
         run: ./gradlew :app:dependencies --configuration releaseRuntimeClasspath > sbom-dependencies.txt
 
       - name: Upload SBOM
+        if: env.SKIP_RELEASE_SIGNING != 'true'
         uses: actions/upload-artifact@v4
         with:
           name: kryptx-sbom
           path: sbom-dependencies.txt
 
       - name: Upload Release Artifacts
+        if: env.SKIP_RELEASE_SIGNING != 'true'
         uses: actions/upload-artifact@v4
         with:
           name: kryptx-release-binaries
@@ -422,7 +430,6 @@ jobs:
 
       - name: Run Connected Android Tests on Emulator
         uses: reactivecircus/android-emulator-runner@v2
-        continue-on-error: true
         with:
           api-level: ${{ matrix.api-level }}
           target: default

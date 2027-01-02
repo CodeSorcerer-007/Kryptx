@@ -7,11 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.5.2] (versionCode 32) - 2027-01-02
+
 ### Fixed
+- Kept pending autofill save entries queued (via synchronized `peekNext()` / identity-based `remove(entry)`) until the vault confirms the write, re-checking unlock and decoy state before saving so errors, exceptions, cancellations, and decoy sessions cannot lose or leak credentials.
+- Removed the blind-index exclusion pre-filter in `SearchViewModel` so indexed search agrees with full matching (including substring queries such as `ocean` in `DigitalOcean` and tokens past character 512) while keeping secured fields excluded.
 - Prevented ambiguous autofill saves from replacing another account and fixed concurrent consumption of one-time authentication tokens.
 - Corrected export failure reporting, CSV field preservation, and the description of printed recovery metadata.
 - Fixed stale search results after replacements and deletions, multi-word database searches, and rollback on failed batch inserts.
 - Corrected disabled button behavior, onboarding layout and permission explanations.
+
+### Testing & CI
+- Raised `:app` JaCoCo instruction coverage from `24.86%` to `71.77%` (`114,306 / 159,278` instructions; `66.75%` combined across app and core libraries) with the `70%` threshold and `coverageExcludes` unchanged.
+- Expanded the full JVM suite from `756` to `814` passing tests across all five modules (`:app` 305, `:core:crypto` 280, `:core:database` 69, `:core:model` 13, `:core:security` 147) and verified `56/56` instrumented tests on a Pixel 3a XL (Android 12 / API 32).
+- Updated `.github/workflows/android-ci.yml` so emulator test failures fail the job and Roborazzi screenshot capture is no longer described as a baseline comparison without committed baselines.
 - Aligned the app coverage report with its verification rule and included library test execution data in aggregate coverage.
 
 ## [2.5.1] (versionCode 31) - 2026-11-20
