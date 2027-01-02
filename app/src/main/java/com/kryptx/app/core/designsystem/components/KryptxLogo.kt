@@ -35,21 +35,27 @@ import com.kryptx.app.core.designsystem.theme.KryptxCyan
 fun KryptxLogo(
     modifier: Modifier = Modifier,
     size: Dp = 80.dp,
-    showGlow: Boolean = true
+    showGlow: Boolean = true,
+    animate: Boolean = false
 ) {
     val cornerRadius = size * 0.22f
     val shape = RoundedCornerShape(cornerRadius)
 
-    val infiniteTransition = rememberInfiniteTransition(label = "logo_anim")
-    val pulseAlpha by infiniteTransition.animateFloat(
-        initialValue = 0.22f,
-        targetValue = 0.45f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 3000, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "logo_pulse"
-    )
+    val pulseAlpha = if (showGlow && animate) {
+        val infiniteTransition = rememberInfiniteTransition(label = "logo_anim")
+        val animated by infiniteTransition.animateFloat(
+            initialValue = 0.22f,
+            targetValue = 0.45f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 3000, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "logo_pulse"
+        )
+        animated
+    } else {
+        0.34f
+    }
 
     Box(
         modifier = modifier

@@ -35,6 +35,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -43,9 +44,11 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import com.kryptx.app.core.model.IssueType
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.platform.testTag
@@ -157,7 +160,7 @@ fun SecurityCenterScreen(
                             ) {
                                 KryptxScoreRing(
                                     score = r.overallScore,
-                                    grade = "Grade ${r.healthGrade}",
+                                    grade = r.healthGrade,
                                     size = 140.dp
                                 )
 
@@ -396,20 +399,28 @@ fun SecurityCenterScreen(
                     } else {
                         items(displayedIssues, key = { it.id }) { issue ->
                             val context = androidx.compose.ui.platform.LocalContext.current
+                            val supportsRotation = issue.id != "storage_degraded" &&
+                                (issue.type == IssueType.WEAK_PASSWORD ||
+                                    issue.type == IssueType.REUSED_PASSWORD ||
+                                    issue.type == IssueType.SIMILAR_PASSWORD ||
+                                    issue.type == IssueType.COMPROMISED ||
+                                    issue.type == IssueType.OLD_PASSWORD)
                             SecurityIssueCard(
                                 issue = issue,
                                 onFix = { onNavigateToFixItem(issue.itemId) },
-                                onRotate = {
-                                    viewModel.quickRotatePassword(issue.itemId) { rotationResult ->
-                                        val changeUrl = rotationResult.changePasswordUrl
-                                        if (changeUrl != null) {
-                                            com.kryptx.app.core.security.PasswordRotationHelper.openChangePasswordInBrowser(
-                                                context,
-                                                changeUrl
-                                            )
+                                onRotate = if (supportsRotation) {
+                                    {
+                                        viewModel.quickRotatePassword(issue.itemId) { rotationResult ->
+                                            val changeUrl = rotationResult.changePasswordUrl
+                                            if (changeUrl != null) {
+                                                com.kryptx.app.core.security.PasswordRotationHelper.openChangePasswordInBrowser(
+                                                    context,
+                                                    changeUrl
+                                                )
+                                            }
                                         }
                                     }
-                                }
+                                } else null
                             )
                             Spacer(modifier = Modifier.height(10.dp))
                         }
@@ -422,10 +433,12 @@ fun SecurityCenterScreen(
             }
         }
 
-        com.kryptx.app.core.designsystem.components.KryptxCelebrationOverlay(
-            trigger = celebrationTriggered,
-            onAnimationEnd = { celebrationTriggered = false }
-        )
+        Box(modifier = Modifier.graphicsLayer { alpha = 0.45f }) {
+            com.kryptx.app.core.designsystem.components.KryptxCelebrationOverlay(
+                trigger = celebrationTriggered,
+                onAnimationEnd = { celebrationTriggered = false }
+            )
+        }
 
         if (showRemediationWizard && report != null) {
             SecurityRemediationWizard(
@@ -585,6 +598,13 @@ fun ScoreTimelineChart(history: List<com.kryptx.app.core.model.SecurityScoreHist
             .clip(RoundedCornerShape(16.dp))
             .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f))
             .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.2f), RoundedCornerShape(16.dp))
+            .semantics {
+                contentDescription = if (history.isEmpty()) {
+                    "Security score timeline chart, no history available"
+                } else {
+                    "Security score timeline chart, ${history.size} points, range ${history.minOf { it.score }} to ${history.maxOf { it.score }}"
+                }
+            }
             .padding(16.dp)
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {

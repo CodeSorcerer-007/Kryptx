@@ -35,7 +35,7 @@ class UnlockViewModel(
     val scrambledPinDisabled: StateFlow<Boolean> = preferencesRepository.scrambledPinDisabled
     val isBiometricEnrollmentPrompted: StateFlow<Boolean> = preferencesRepository.biometricEnrollmentPrompted
 
-    private val _keepUnlocked = MutableStateFlow(true)
+    private val _keepUnlocked = MutableStateFlow(!preferencesRepository.lockOnBackground.value)
     val keepUnlocked: StateFlow<Boolean> = _keepUnlocked.asStateFlow()
 
     fun setKeepUnlocked(value: Boolean) {
@@ -43,9 +43,9 @@ class UnlockViewModel(
     }
 
     private fun applyKeepUnlockedOverride() {
-        if (!_keepUnlocked.value) {
-            sessionManager.setLockOnBackground(true)
-        }
+        val shouldLockOnBackground = !_keepUnlocked.value
+        preferencesRepository.setLockOnBackground(shouldLockOnBackground)
+        sessionManager.setLockOnBackground(shouldLockOnBackground)
     }
 
     private val _recoveryParameters = MutableStateFlow<Triple<String?, String?, String?>?>(null)
@@ -72,9 +72,6 @@ class UnlockViewModel(
     fun checkVaultStatus() {
         val hasVault = vaultRepository.hasVault()
         val isRepoConfigured = vaultRepository.isBiometricsConfigured()
-        if (isRepoConfigured && !preferencesRepository.biometricEnabled.value) {
-            preferencesRepository.setBiometricEnabled(true)
-        }
         val isBiometricConfigured = isRepoConfigured && preferencesRepository.biometricEnabled.value
         _uiState.update { current ->
             current.copy(
@@ -124,15 +121,7 @@ class UnlockViewModel(
             when (result) {
                 is KryptxResult.Success -> {
                     applyKeepUnlockedOverride()
-                    // Self-heal: If the hardware biometric key was permanently invalidated (e.g., new fingerprint added or Keystore updated),
-                    // automatically regenerate it and re-wrap the VEK now that we have unlocked the vault.
-                    if (preferencesRepository.biometricEnabled.value || vaultRepository.isBiometricsConfigured()) {
-                        val bioRes = vaultRepository.setupBiometrics()
-                        if (bioRes.isSuccess) {
-                            preferencesRepository.setBiometricEnabled(true)
-                        }
-                    }
-
+                    // Biometric key self-healing already runs atomically inside VaultAuthRepository.unlockWithPassword()
                     activityLogManager?.logEvent("Unlock", "Vault unlocked via Master Password")
                     activityLogManager?.loadEvents()
                     onSuccess()

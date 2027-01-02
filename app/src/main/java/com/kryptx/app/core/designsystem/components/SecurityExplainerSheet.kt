@@ -94,7 +94,7 @@ fun SecurityExplainerSheet(
                 title = "Memory-Hard Master Key Derivation",
                 simpleHeadline = "Makes supercomputers melt trying to guess your password",
                 technicalTerm = "Argon2id (RFC 9106) & PBKDF2 (600,000 Rounds)",
-                plainEnglishExplanation = "When you enter your password, Kryptx uses a mathematical hashing formula that forces an attacker's computer to allocate massive amounts of physical RAM (16MB+) for every single guess.",
+                plainEnglishExplanation = "When you enter your password, Kryptx uses a mathematical hashing formula that forces an attacker's computer to allocate significant physical RAM (up to 64 MB, device-adaptive) for every single guess.",
                 practicalBenefit = "Specialized cracking rigs with high-end GPUs cannot brute-force your password in parallel because they immediately run out of memory.",
                 icon = Icons.Default.VpnKey,
                 accentColor = KryptxBlue

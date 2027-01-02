@@ -101,14 +101,14 @@ fun BiometricNudgeCard(
             IconButton(
                 onClick = onDismiss,
                 modifier = Modifier
-                    .size(28.dp)
+                    .size(48.dp)
                     .testTag("biometric_nudge_dismiss_button")
             ) {
                 Icon(
                     imageVector = Icons.Default.Close,
                     contentDescription = "Dismiss",
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(16.dp)
+                    modifier = Modifier.size(18.dp)
                 )
             }
         }

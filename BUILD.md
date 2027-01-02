@@ -125,7 +125,7 @@ manifest=app/build/intermediates/merged_manifest/debug/processDebugMainManifest/
 test -s "$manifest" && ! grep -E 'android[.]permission[.](INTERNET|ACCESS_NETWORK_STATE|ACCESS_WIFI_STATE)' "$manifest"
 ```
 
-JaCoCo checks **70% instruction coverage for the app module**. The aggregate report includes all four core modules and is informational. The [current results](docs/TEST_COVERAGE.md) are below the app threshold, so verification fails even when the tests pass.
+JaCoCo checks **70% instruction coverage for the app module**. The aggregate report includes all four core modules and is informational. The [current results](docs/TEST_COVERAGE.md) report `:app` at 71.52% (passing the 70% gate) and 66.57% combined across modules.
 
 ```bash
 ./gradlew testDebugUnitTest :app:jacocoTestReport :app:aggregatedCoverageReport

@@ -122,7 +122,10 @@ class SettingsDialogsAndSheetsTest {
             DuressPinSetupDialog(
                 isCurrentlyConfigured = true,
                 onDismiss = {},
-                onSetDuressPin = { savedPin = it },
+                onSetDuressPin = {
+                    savedPin = String(it)
+                    com.kryptx.app.core.crypto.SecureMemory.wipe(it)
+                },
                 onRemoveDuressPin = { removed = true }
             )
         }
@@ -158,7 +161,10 @@ class SettingsDialogsAndSheetsTest {
             PanicPinSetupDialog(
                 isCurrentlyConfigured = true,
                 onDismiss = {},
-                onSetPanicPin = { savedPin = it },
+                onSetPanicPin = {
+                    savedPin = String(it)
+                    com.kryptx.app.core.crypto.SecureMemory.wipe(it)
+                },
                 onRemovePanicPin = { removed = true }
             )
         }

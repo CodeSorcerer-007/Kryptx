@@ -49,11 +49,19 @@ class AttachmentRotationIntegrationTest {
             val helper = KryptxDatabaseHelper(mockContext)
             helper.reEncryptAttachmentsOnDisk(oldKey, newKey)
 
-            // Verify the file was re-encrypted with newKey
+            // Verify the file was migrated to KRY2 and re-encrypted with newKey + file-bound final-chunk AAD
+            val magicHeaderV2 = 0x4B525932
+            val nameBytes = attachmentFile.name.toByteArray(Charsets.UTF_8)
+            val v2Aad = ByteBuffer.allocate(5 + nameBytes.size)
+                .putInt(0)
+                .put(1.toByte())
+                .put(nameBytes)
+                .array()
+
             FileInputStream(attachmentFile).use { fis ->
                 val headerBuf = ByteArray(8)
                 assertEquals(8, fis.read(headerBuf))
-                assertEquals(magicHeader, ByteBuffer.wrap(headerBuf, 0, 4).int)
+                assertEquals(magicHeaderV2, ByteBuffer.wrap(headerBuf, 0, 4).int)
 
                 val lenBuf = ByteArray(4)
                 assertEquals(4, fis.read(lenBuf))
@@ -61,17 +69,33 @@ class AttachmentRotationIntegrationTest {
                 val encryptedChunk = ByteArray(chunkLen)
                 assertEquals(chunkLen, fis.read(encryptedChunk))
 
-                val aad = ByteBuffer.allocate(4).putInt(0).array()
-                val decrypted = CryptoEngine.decrypt(encryptedChunk, newKey, aad)
+                val decrypted = CryptoEngine.decrypt(encryptedChunk, newKey, v2Aad)
                 assertArrayEquals(originalPlaintext, decrypted)
 
-                // Verify that attempting to decrypt with oldKey fails
+                // Wrong key must fail
                 try {
-                    CryptoEngine.decrypt(encryptedChunk, oldKey, aad)
+                    CryptoEngine.decrypt(encryptedChunk, oldKey, v2Aad)
                     fail("Old key must not be able to decrypt the re-encrypted attachment")
-                } catch (_: Exception) {
-                    // Expected failure
-                }
+                } catch (_: Exception) {}
+
+                // Cross-file swap (different filename in AAD) must fail
+                val wrongNameBytes = "other_doc.enc".toByteArray(Charsets.UTF_8)
+                val wrongNameAad = ByteBuffer.allocate(5 + wrongNameBytes.size)
+                    .putInt(0)
+                    .put(1.toByte())
+                    .put(wrongNameBytes)
+                    .array()
+                try {
+                    CryptoEngine.decrypt(encryptedChunk, newKey, wrongNameAad)
+                    fail("Swapped filename AAD must fail decryption")
+                } catch (_: Exception) {}
+
+                // Flipping isFinal EOF flag must fail
+                val nonFinalAad = v2Aad.copyOf().also { it[4] = 0.toByte() }
+                try {
+                    CryptoEngine.decrypt(encryptedChunk, newKey, nonFinalAad)
+                    fail("Truncated / non-final EOF flag AAD must fail decryption")
+                } catch (_: Exception) {}
             }
 
             SecureMemory.wipe(oldKey)

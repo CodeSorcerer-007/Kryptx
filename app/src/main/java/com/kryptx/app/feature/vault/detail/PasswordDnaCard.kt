@@ -127,9 +127,9 @@ fun PasswordDnaCard(
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                verticalAlignment = Alignment.Top
             ) {
-                Column(modifier = Modifier.weight(1f, fill = false)) {
+                Column(modifier = Modifier.weight(0.45f)) {
                     Text(
                         text = "STRENGTH",
                         fontSize = 10.sp,
@@ -144,14 +144,13 @@ fun PasswordDnaCard(
                         fontWeight = FontWeight.Bold,
                         color = strengthColor,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        softWrap = false
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
-                Spacer(modifier = Modifier.width(8.dp))
+                Spacer(modifier = Modifier.width(12.dp))
                 Column(
                     horizontalAlignment = Alignment.End,
-                    modifier = Modifier.weight(1f, fill = false)
+                    modifier = Modifier.weight(0.55f)
                 ) {
                     Text(
                         text = "CRACK TIME",
@@ -166,9 +165,9 @@ fun PasswordDnaCard(
                         fontSize = 14.sp,
                         fontWeight = FontWeight.Bold,
                         color = strengthColor,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        softWrap = false
+                        maxLines = 2,
+                        textAlign = androidx.compose.ui.text.style.TextAlign.End,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }

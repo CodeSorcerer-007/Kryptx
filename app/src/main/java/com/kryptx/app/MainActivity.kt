@@ -64,20 +64,25 @@ class MainActivity : FragmentActivity() {
         enableEdgeToEdge()
         DisplayConfigurator.configureHighRefreshRate(window, windowManager)
 
-        // Dimension 1.1: Blocking root/tamper detection gate before vault access
+        // Dimension 1.1: Non-blocking background root/tamper detection gate to keep cold-start frames smooth
         if (!SecurityBootstrapper.isCompromiseAcknowledged(this)) {
-            val report = SecurityBootstrapper.checkDeviceIntegrity(this)
-            if (report.isCompromised) {
-                val intent = Intent(this, SecurityCompromisedActivity::class.java).apply {
-                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
-                    putStringArrayListExtra(
-                        SecurityCompromisedActivity.EXTRA_DETAILS,
-                        ArrayList(report.details)
-                    )
+            lifecycleScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                val report = SecurityBootstrapper.checkDeviceIntegrity(this@MainActivity)
+                if (report.isCompromised && !SecurityBootstrapper.isCompromiseAcknowledged(this@MainActivity)) {
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                        if (!isFinishing && !isDestroyed) {
+                            val compromisedIntent = Intent(this@MainActivity, SecurityCompromisedActivity::class.java).apply {
+                                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
+                                putStringArrayListExtra(
+                                    SecurityCompromisedActivity.EXTRA_DETAILS,
+                                    ArrayList(report.details)
+                                )
+                            }
+                            startActivity(compromisedIntent)
+                            finish()
+                        }
+                    }
                 }
-                startActivity(intent)
-                finish()
-                return
             }
         }
 
@@ -113,22 +118,7 @@ class MainActivity : FragmentActivity() {
             unlockViewModel = unlockViewModel
         )
 
-        val dataUri = intent?.data
-        pendingShortcutTarget = if (dataUri?.scheme == "kryptx" && dataUri.host == "recovery") {
-            val vaultId = dataUri.getQueryParameter("vault")?.takeIf { it.isNotBlank() && it.length <= 128 }
-            val salt = dataUri.getQueryParameter("salt")?.takeIf { it.isNotBlank() && it.length <= 256 }
-            val kdf = dataUri.getQueryParameter("kdf")?.takeIf { it.isNotBlank() && it.length <= 64 }
-            if (vaultId != null && salt != null && kdf != null) {
-                unlockViewModel.setRecoveryParameters(vaultId, salt, kdf)
-                "recovery"
-            } else {
-                null
-            }
-        } else {
-            intent?.getStringExtra("navigate_target")
-                ?: intent?.getStringExtra("EXTRA_QUICK_ACTION")?.lowercase()
-                ?: if (intent?.action == Intent.ACTION_SEARCH) "search" else null
-        }
+        pendingShortcutTarget = parseIntentTarget(intent)
 
         // Observe FLAG_SECURE setting
         lifecycleScope.launch {
@@ -212,22 +202,30 @@ class MainActivity : FragmentActivity() {
         }
     }
 
+    private fun parseIntentTarget(targetIntent: Intent?): String? {
+        val dataUri = targetIntent?.data
+        return if (dataUri?.scheme == "kryptx" && dataUri.host == "recovery") {
+            val vaultId = dataUri.getQueryParameter("vault")?.takeIf { it.isNotBlank() && it.length <= 128 }
+            val salt = dataUri.getQueryParameter("salt")?.takeIf { it.isNotBlank() && it.length <= 256 }
+            val kdf = dataUri.getQueryParameter("kdf")?.takeIf { it.isNotBlank() && it.length <= 64 }
+            if (vaultId != null && salt != null && kdf != null) {
+                unlockViewModel.setRecoveryParameters(vaultId, salt, kdf)
+                "recovery"
+            } else {
+                null
+            }
+        } else {
+            targetIntent?.getStringExtra("navigate_target")
+                ?: targetIntent?.getStringExtra("EXTRA_QUICK_ACTION")?.lowercase()
+                ?: if (targetIntent?.action == Intent.ACTION_SEARCH) "search" else null
+        }
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
 
-        val dataUri = intent.data
-        val target = if (dataUri?.scheme == "kryptx" && dataUri.host == "recovery") {
-            val vaultId = dataUri.getQueryParameter("vault")
-            val salt = dataUri.getQueryParameter("salt")
-            val kdf = dataUri.getQueryParameter("kdf")
-            unlockViewModel.setRecoveryParameters(vaultId, salt, kdf)
-            "recovery"
-        } else {
-            intent.getStringExtra("navigate_target")
-                ?: intent.getStringExtra("EXTRA_QUICK_ACTION")?.lowercase()
-                ?: if (intent.action == Intent.ACTION_SEARCH) "search" else null
-        }
+        val target = parseIntentTarget(intent)
         if (!target.isNullOrBlank()) {
             pendingShortcutTarget = target
         }
@@ -240,9 +238,6 @@ class MainActivity : FragmentActivity() {
             unlockViewModel.checkVaultStatus()
             val isUnlocked = app.sessionManager.isUnlocked.value
             val hasVault = app.vaultRepository.hasVault()
-            if (app.vaultRepository.isBiometricsConfigured() && !app.preferencesRepository.biometricEnabled.value) {
-                app.preferencesRepository.setBiometricEnabled(true)
-            }
             val isBiometrics = app.vaultRepository.isBiometricsConfigured() && app.preferencesRepository.biometricEnabled.value
 
             if (hasVault && !isUnlocked && isBiometrics && !hasAutoPromptedBiometrics) {

@@ -153,14 +153,14 @@ class UnlockViewModelTest {
     }
 
     @Test
-    fun testCheckVaultStatusSyncsBiometricPreferenceWhenConfigured() = runTest(testDispatcher) {
+    fun testCheckVaultStatusRespectsDisabledBiometricPreference() = runTest(testDispatcher) {
         fakeVaultRepository.setupBiometrics()
         fakePreferencesRepository.setBiometricEnabled(false)
 
         viewModel.checkVaultStatus()
         testScheduler.runCurrent()
 
-        assertTrue(fakePreferencesRepository.biometricEnabled.value)
-        assertTrue(viewModel.uiState.value.isBiometricsAvailable)
+        assertFalse(fakePreferencesRepository.biometricEnabled.value)
+        assertFalse(viewModel.uiState.value.isBiometricsAvailable)
     }
 }

@@ -29,6 +29,9 @@ object AirGapQrFountainCodec {
     private const val PREFIX_META = "kryptx:ur:meta/"
     private const val PREFIX_PART = "kryptx:ur:part/"
     const val DEFAULT_PART_SIZE = 450 // Optimal density for reliable 30fps camera decoding
+    const val MAX_TOTAL_PARTS = 1024
+    const val MAX_PAYLOAD_BYTES = 16 * 1024 * 1024 // 16 MB upper bound for QR transfer
+    private val SHA256_HEX_REGEX = Regex("^[0-9a-f]{64}$")
 
     /**
      * Splits a binary payload into a list of sequenced animated QR frames, preceded by a metadata frame.
@@ -109,6 +112,7 @@ object AirGapQrFountainCodec {
             expectedTotalParts = -1
             expectedTotalBytes = -1
             expectedSha256Hex = null
+            receivedChunks.values.forEach { it.fill(0) }
             receivedChunks.clear()
         }
 
@@ -132,6 +136,16 @@ object AirGapQrFountainCodec {
             val totalBytes = segments[2].toIntOrNull() ?: return Result.Corrupted("Invalid totalBytes in meta")
             val sha256Hex = segments[3].lowercase()
 
+            if (totalParts !in 1..MAX_TOTAL_PARTS) {
+                return Result.Corrupted("totalParts $totalParts outside allowed range [1, $MAX_TOTAL_PARTS]")
+            }
+            if (totalBytes !in 1..MAX_PAYLOAD_BYTES) {
+                return Result.Corrupted("totalBytes $totalBytes outside allowed range [1, $MAX_PAYLOAD_BYTES]")
+            }
+            if (!SHA256_HEX_REGEX.matches(sha256Hex)) {
+                return Result.Corrupted("Invalid SHA-256 hex digest in meta frame")
+            }
+
             if (activeSessionId == null) {
                 activeSessionId = sessionId
                 expectedTotalParts = totalParts
@@ -141,6 +155,13 @@ object AirGapQrFountainCodec {
                 // If a new session starts, reset to the new session
                 reset()
                 activeSessionId = sessionId
+                expectedTotalParts = totalParts
+                expectedTotalBytes = totalBytes
+                expectedSha256Hex = sha256Hex
+            } else {
+                if (expectedTotalParts > 0 && expectedTotalParts != totalParts) {
+                    return Result.Corrupted("Meta totalParts $totalParts conflicts with received parts total $expectedTotalParts")
+                }
                 expectedTotalParts = totalParts
                 expectedTotalBytes = totalBytes
                 expectedSha256Hex = sha256Hex
@@ -160,12 +181,18 @@ object AirGapQrFountainCodec {
             val expectedCrc = segments[3].lowercase()
             val chunkB64 = segments[4]
 
+            if (totalParts !in 1..MAX_TOTAL_PARTS) {
+                return Result.Corrupted("totalParts $totalParts outside allowed range [1, $MAX_TOTAL_PARTS]")
+            }
+
             // If session not established, bind to this session
             if (activeSessionId == null) {
                 activeSessionId = sessionId
                 expectedTotalParts = totalParts
             } else if (activeSessionId != sessionId) {
                 return Result.Ignored("Part frame from mismatched session: $sessionId vs $activeSessionId")
+            } else if (expectedTotalParts > 0 && expectedTotalParts != totalParts) {
+                return Result.Corrupted("Part totalParts $totalParts conflicts with expected $expectedTotalParts")
             }
 
             if (partIndex < 0 || partIndex >= totalParts) {
@@ -196,12 +223,17 @@ object AirGapQrFountainCodec {
             val received = receivedChunks.size
             val session = activeSessionId ?: "unknown"
 
-            if (total > 0 && received == total) {
+            val expectedSha = expectedSha256Hex
+            if (total > 0 && received == total && expectedSha != null && expectedTotalBytes > 0) {
                 // Reassemble in sequence
                 var assembledBytes = 0
                 for (i in 0 until total) {
                     val part = receivedChunks[i] ?: return Result.Corrupted("Missing part $i during final assembly")
                     assembledBytes += part.size
+                }
+
+                if (assembledBytes != expectedTotalBytes) {
+                    return Result.Corrupted("Payload size mismatch: expected $expectedTotalBytes, got $assembledBytes")
                 }
 
                 val buffer = ByteBuffer.allocate(assembledBytes)
@@ -210,15 +242,9 @@ object AirGapQrFountainCodec {
                 }
                 val finalPayload = buffer.array()
 
-                // Check payload size if known
-                if (expectedTotalBytes > 0 && assembledBytes != expectedTotalBytes) {
-                    return Result.Corrupted("Payload size mismatch: expected $expectedTotalBytes, got $assembledBytes")
-                }
-
-                // Check SHA-256 if meta was received
                 val actualSha256 = computeSha256Hex(finalPayload)
-                val expectedSha = expectedSha256Hex
-                if (expectedSha != null && !actualSha256.equals(expectedSha, ignoreCase = true)) {
+                if (!actualSha256.equals(expectedSha, ignoreCase = true)) {
+                    finalPayload.fill(0)
                     return Result.Corrupted("Overall SHA-256 integrity failed: expected $expectedSha, got $actualSha256")
                 }
 

@@ -249,8 +249,8 @@ class VaultAuditRepositoryImpl(
                         itemSubtitle = "Degraded Storage Active",
                         severity = IssueSeverity.CRITICAL,
                         type = IssueType.COMPROMISED,
-                        title = "Metadata stored in fallback unencrypted storage",
-                        description = "Hardware-backed EncryptedSharedPreferences failed to initialize. Vault metadata is temporarily stored in plaintext fallback storage.",
+                        title = "Metadata stored in fallback software-encrypted storage",
+                        description = "Hardware-backed EncryptedSharedPreferences failed to initialize. Vault metadata is temporarily encrypted with a local software key instead of hardware-backed storage.",
                         recommendation = "Check device biometric/keystore settings or reinstall the app to re-initialize hardware-backed secure storage."
                     )
                 )

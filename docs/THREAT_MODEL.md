@@ -1,6 +1,6 @@
 # Kryptx — Formal Threat Model & Security Boundaries
 
-**Document Version:** 2.5.1  
+**Document Version:** 2.5.2  
 **Classification:** Public Security Specification  
 **Target Platform:** Native Android (API 26–36)  
 
@@ -38,7 +38,7 @@ The architecture adheres to three foundational tenets:
 - **Threat Profile**: Accidental record deletion, forgotten master password, lost device without backup.
 - **Kryptx Defenses**:
   - **Encrypted Trash Bin**: Soft-deletion with 30-day auto-purge and instant restore.
-  - **Emergency Kit PDF**: Printable, self-contained recovery sheet with QR code, master password, salt, and verification token.
+  - **Emergency Kit PDF**: Printable, self-contained recovery sheet with vault ID, KDF salt/parameters, and recovery QR metadata (never stores the plaintext master password).
   - **Password History**: Automatic rolling history of the last 10 passwords per item with one-tap restore.
   - **Security Pulse**: Vault health auditing with actionable remediation recommendations.
 - **Residual Risk**: If a user forgets their master password and has not generated an Emergency Kit or backup, data recovery is mathematically impossible by design.
@@ -67,7 +67,7 @@ The architecture adheres to three foundational tenets:
     - Zero bytes can leave the device over Wi-Fi, Ethernet, or Cellular interfaces.
   - **Air-Gapped Optical Synchronization Engine**:
     - Transmission is 100% optical via animated UR/QR code frames between camera and screen.
-    - Post-quantum ML-KEM-768 key encapsulation + ECDH hybrid key agreement with AES-256-GCM authenticated encryption.
+    - Post-quantum ML-KEM-768 key encapsulation (NIST FIPS 203, Level 3) with ML-DSA-65 signatures (NIST FIPS 204) and AES-256-GCM authenticated encryption (note: current `.kpqc` archive APIs use pure ML-KEM-768 without mixing a classical ECDH secret).
     - Ephemeral session keys with strict replay protection via nonces and session IDs.
     - Completely immune to network-based packet capture, Wi-Fi eavesdropping, man-in-the-middle attacks, and rogue AP injection.
   - **Offline Single-File Web Vault (`.html`)**:
@@ -94,7 +94,7 @@ The architecture adheres to three foundational tenets:
 - **Kryptx Defenses**:
   - **Auto-Lock Engine**: Immediate lock on app backgrounding, screen off, or inactivity timeout, with a 700ms debounce to absorb orientation and foldable device changes safely.
   - **Progressive Throttling**: Exponential backoff delay (10s after 3, 30s after 5, 2m after 8, 5m after 10, 10m after 15, and 15m hard cap after 20+ attempts) persisted across app restarts to halt manual and automated brute forcing.
-  - **Decoy Duress Partition**: Entering the secondary Duress PIN/password unlocks an isolated `decoy_vault_items` table pre-provisioned with realistic decoy records (Netflix, Spotify, Amazon, Home Wi-Fi). The real vault is never referenced in memory.
+  - **Decoy Duress Partition**: Entering the secondary Duress PIN/password unlocks an isolated secondary SQLCipher database (`kryptx_sys_cache.db`) with isolated metadata preferences and attachment directory, pre-provisioned with realistic decoy records. The real vault is never referenced in memory.
 - **Residual Risk**: A physical attacker who steals the device while unlocked and maintains foreground activity has access until the auto-lock timer elapses or the app is backgrounded.
 
 ---
@@ -104,7 +104,7 @@ The architecture adheres to three foundational tenets:
 - **Threat Profile**: Advanced lab, law enforcement, or forensic extraction tool (Cellebrite, GrayKey) imaging raw flash memory from a powered-off or locked device.
 - **Kryptx Defenses**:
   - **Dual-Cipher Disk Encryption**: Primary records encrypted with native Rust XChaCha20-Poly1305 (with embedded length-prefixed AAD frames); secondary and envelope encryption via AES-256-GCM (NIST SP 800-38D §8.2.1 deterministic 96-bit nonces).
-  - **State-of-the-Art KDF**: Master keys derived using **Argon2id** (RFC 9106, 16 MB memory-hard) or **PBKDF2-HMAC-SHA256** (600,000 passes), maximizing resistance against offline GPU/ASIC clusters.
+  - **State-of-the-Art KDF**: Master keys derived using device-adaptive **Argon2id** (RFC 9106, up to 64 MB memory / 4 passes by default; legacy PBKDF2-HMAC-SHA256 600,000-pass vaults auto-migrate on unlock), maximizing resistance against offline GPU/ASIC clusters.
   - **Zero Plaintext Metadata**: `item_type`, timestamps, and categories are encrypted inside the AEAD payload; SQLite table columns use opaque tokens.
   - **AAD Tamper Binding**: The `itemId` is bound as Associated Authenticated Data, preventing ciphertext row-swapping.
   - **Defensive Row Overwrite**: Trashed items are overwritten with random bytes prior to SQLite `DELETE`.
@@ -125,12 +125,12 @@ The architecture adheres to three foundational tenets:
 |---|---|---|---|
 | **Primary Vault Encryption** | XChaCha20-Poly1305 (RFC 8439) | 256-bit key, 192-bit nonce, 128-bit tag | Bare-metal Rust authenticated encryption with length-prefixed AAD framing |
 | **Secondary Vault Encryption** | AES-256-GCM (NIST SP 800-38D) | 256-bit key, 96-bit deterministic nonce, 128-bit tag | Envelope encryption of vault payloads, attachments, and offline backups |
-| **Default KDF** | PBKDF2-HMAC-SHA256 (NIST SP 800-132) | 600,000 iterations, 256-bit salt | GPU-resistant master key derivation |
-| **Advanced KDF** | Argon2id (RFC 9106 v1.3) | 16 MB memory, 3 passes, 1 lane | Memory-hard ASIC/FPGA-resistant key derivation in bare-metal Rust |
-| **Biometric Key Wrapping (ECDH)** | ECDH P-256 + HKDF-SHA256 (RFC 5869) | secp256r1, 256-bit shared secret, AES-GCM | StrongBox-backed hardware key agreement for biometric VEK wrapping |
+| **Default KDF** | Argon2id (RFC 9106 v1.3, BouncyCastle JVM) | Device-adaptive (64 MB / 4 passes default), 256-bit salt | Memory-hard ASIC/GPU-resistant key derivation on `CharArray` input |
+| **Legacy Compatibility KDF** | PBKDF2-HMAC-SHA256 (NIST SP 800-132) | 600,000 iterations, 256-bit salt | Legacy import/unlock support (auto-migrates to Argon2id on unlock) |
+| **Biometric Key Wrapping (ECDH)** | ECDH P-256 + HKDF-SHA256 (RFC 5869) | secp256r1, 256-bit shared secret, AES-GCM | StrongBox-backed helper API (active biometric path uses RSA-2048 OAEP) |
 | **Biometric Key Wrapping (Asymmetric)** | RSA-2048 OAEP SHA-256 (NIST SP 800-56B) | 2048-bit key, MGF1-SHA256 | Hardware-isolated asymmetric biometric key wrapping |
 | **RAM Protection** | Linux `mlock()` & `MADV_DONTDUMP` | Native JNI page alignment | Memory-locked buffers preventing flash paging and core dump leaks |
-| **Post-Quantum KEM** | ML-KEM-768 / Kyber (NIST FIPS 203) | 768-bit security level, HKDF-SHA256 | Quantum-resistant hybrid key encapsulation for sync/backups |
+| **Post-Quantum KEM** | ML-KEM-768 / Kyber (NIST FIPS 203) | NIST Security Level 3 (~AES-192 eq.) | Quantum-resistant key encapsulation for `.kpqc` archives and backups |
 | **Post-Quantum Signature** | ML-DSA-65 / Dilithium (NIST FIPS 204) | Level 3 post-quantum signature | Quantum-resistant digital signatures |
 | **Passkey Signatures** | ECDSA P-256 (secp256r1) ES256 | 256-bit curve, SHA-256 | W3C WebAuthn Level 3 / FIDO2 authentication |
 | **TOTP Authenticator** | RFC 6238 / RFC 4226 HOTP | HMAC-SHA1 / SHA256 / SHA512 | Time-based two-factor authentication codes |

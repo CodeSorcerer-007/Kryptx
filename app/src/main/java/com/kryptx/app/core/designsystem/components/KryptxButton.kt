@@ -143,7 +143,6 @@ fun KryptxPrimaryButton(
                 .height(height)
                 .semantics(mergeDescendants = true) {
                     role = Role.Button
-                    this.contentDescription = text
                 }
                 .bounceClick(interactionSource = interaction),
             enabled = enabled,
@@ -203,7 +202,6 @@ fun KryptxOutlinedButton(
             .height(height)
             .semantics(mergeDescendants = true) {
                 role = Role.Button
-                this.contentDescription = text
             }
             .bounceClick(interactionSource = interaction),
         enabled = enabled,

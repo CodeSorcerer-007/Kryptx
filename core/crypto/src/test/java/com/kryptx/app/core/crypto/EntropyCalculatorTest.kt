@@ -214,6 +214,6 @@ class EntropyCalculatorTest {
         assertEquals("Instant", EntropyCalculator.estimateCrackTime(Double.NaN))
         assertEquals("Instant", EntropyCalculator.estimateCrackTime(0.0))
         assertEquals("Instant", EntropyCalculator.estimateCrackTime(28.0))
-        assertEquals("Centuries (Unbreakable)", EntropyCalculator.estimateCrackTime(500.0))
+        assertEquals("100+ centuries", EntropyCalculator.estimateCrackTime(500.0))
     }
 }

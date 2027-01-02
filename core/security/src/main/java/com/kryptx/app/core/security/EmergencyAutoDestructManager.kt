@@ -338,43 +338,56 @@ class EmergencyAutoDestructManager(
                 SecurityLogger.warn("EmergencyAutoDestruct", "Failed to purge extra databases during wipe", t)
             }
 
-            // 5. Overwrite & delete attachments
-            val attachmentsDir = File(context.filesDir, "vault_attachments")
-            if (attachmentsDir.exists()) {
-                if (attachmentsDir.isDirectory) {
-                    val files = attachmentsDir.listFiles()
-                    if (files == null) {
-                        databasesPurged = false
-                        errorMessages.add("Failed to list files in vault_attachments directory")
-                    } else {
-                        files.forEach { file ->
-                            val overwritten = secureOverwriteFile(file)
-                            val deleted = file.delete() || !file.exists()
-                            if (!overwritten || !deleted) {
-                                databasesPurged = false
-                                errorMessages.add("Failed to delete attachment ${file.name}")
+            // 5. Overwrite & delete attachments (primary and any isolated decoy/secondary dirs)
+            val filesDirForAttachments = try { context.filesDir } catch (_: Throwable) { null }
+            val attachmentDirs = buildList {
+                if (filesDirForAttachments != null && filesDirForAttachments.exists()) {
+                    filesDirForAttachments.listFiles { f ->
+                        f.name == "vault_attachments" || f.name.startsWith("vault_attachments_")
+                    }?.let { addAll(it) }
+                } else {
+                    add(File(context.filesDir, "vault_attachments"))
+                }
+            }
+            for (attachmentsDir in attachmentDirs) {
+                if (attachmentsDir.exists()) {
+                    if (attachmentsDir.isDirectory) {
+                        val files = attachmentsDir.listFiles()
+                        if (files == null) {
+                            databasesPurged = false
+                            errorMessages.add("Failed to list files in ${attachmentsDir.name} directory")
+                        } else {
+                            files.forEach { file ->
+                                val overwritten = secureOverwriteFile(file)
+                                val deleted = file.delete() || !file.exists()
+                                if (!overwritten || !deleted) {
+                                    databasesPurged = false
+                                    errorMessages.add("Failed to delete attachment ${file.name}")
+                                }
                             }
                         }
                     }
-                }
-                val dirDeleted = attachmentsDir.delete() || !attachmentsDir.exists()
-                if (!dirDeleted) {
-                    databasesPurged = false
-                    errorMessages.add("Failed to delete vault_attachments directory")
+                    val dirDeleted = attachmentsDir.delete() || !attachmentsDir.exists()
+                    if (!dirDeleted) {
+                        databasesPurged = false
+                        errorMessages.add("Failed to delete ${attachmentsDir.name} directory")
+                    }
                 }
             }
 
-            // 5b. Overwrite & delete software fallback encryption metadata key (.sys_meta_k)
+            // 5b. Overwrite & delete software fallback encryption metadata key(s) (.sys_meta_k*)
             try {
                 val filesDir = try { context.filesDir } catch (_: Throwable) { null }
                 if (filesDir != null && filesDir.exists()) {
-                    val fallbackKey = File(filesDir, ".sys_meta_k")
-                    if (fallbackKey.exists()) {
+                    val keyFiles = filesDir.listFiles { f ->
+                        f.isFile && (f.name == ".sys_meta_k" || f.name.startsWith(".sys_meta_k_"))
+                    } ?: emptyArray()
+                    for (fallbackKey in keyFiles) {
                         val overwritten = secureOverwriteFile(fallbackKey)
                         val deleted = fallbackKey.delete() || !fallbackKey.exists()
                         if (!overwritten || !deleted) {
                             databasesPurged = false
-                            errorMessages.add("Failed to overwrite/delete fallback key .sys_meta_k")
+                            errorMessages.add("Failed to overwrite/delete fallback key ${fallbackKey.name}")
                         }
                     }
                 }

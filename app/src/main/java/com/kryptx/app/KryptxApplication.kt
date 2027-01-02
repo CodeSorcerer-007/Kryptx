@@ -82,12 +82,10 @@ class KryptxApplication : Application(), KryptxDependencies {
         } catch (t: Throwable) {
             SecurityLogger.error("KryptxApplication", "Fatal error constructing AppContainer", t)
             com.kryptx.app.core.security.CrashDefense.recordCrash(t, "AppContainerInit")
-            // Safely tear down any partially constructed resources before fallback retry
             if (::container.isInitialized) {
                 try { container.close() } catch (_: Throwable) {}
             }
-            // Re-attempt with safe context
-            container = AppContainer(applicationContext)
+            throw t
         }
 
         // Register recovery action to guarantee vault is locked and volatile keys zeroed on any crash restart

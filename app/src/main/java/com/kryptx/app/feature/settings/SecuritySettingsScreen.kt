@@ -208,80 +208,22 @@ fun SecuritySettingsScreen(
             Spacer(modifier = Modifier.height(12.dp))
 
             // Lock on background
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
-                    .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.25f), RoundedCornerShape(18.dp))
-                    .padding(16.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Lock on Background",
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        Text(
-                            text = "Lock immediately when Kryptx leaves foreground",
-                            fontSize = 12.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    Switch(
-                        checked = lockOnBackground,
-                        onCheckedChange = { viewModel.setLockOnBackground(it) },
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = Color.White,
-                            checkedTrackColor = KryptxBlue
-                        )
-                    )
-                }
-            }
+            SecurityToggleRow(
+                title = "Lock on Background",
+                subtitle = "Lock immediately when Kryptx leaves foreground",
+                checked = lockOnBackground,
+                onCheckedChange = { viewModel.setLockOnBackground(it) }
+            )
 
             Spacer(modifier = Modifier.height(12.dp))
 
             // Shake to Lock
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
-                    .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.25f), RoundedCornerShape(18.dp))
-                    .padding(16.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Shake to Lock",
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        Text(
-                            text = "Vigorously shake device to immediately lock vault & clear clipboard",
-                            fontSize = 12.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    Switch(
-                        checked = shakeToLockEnabled,
-                        onCheckedChange = { viewModel.setShakeToLockEnabled(it) },
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = Color.White,
-                            checkedTrackColor = KryptxBlue
-                        )
-                    )
-                }
-            }
+            SecurityToggleRow(
+                title = "Shake to Lock",
+                subtitle = "Vigorously shake device to immediately lock vault & clear clipboard",
+                checked = shakeToLockEnabled,
+                onCheckedChange = { viewModel.setShakeToLockEnabled(it) }
+            )
 
             Spacer(modifier = Modifier.height(12.dp))
 
@@ -303,41 +245,12 @@ fun SecuritySettingsScreen(
             Spacer(modifier = Modifier.height(12.dp))
 
             // FLAG_SECURE
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
-                    .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.25f), RoundedCornerShape(18.dp))
-                    .padding(16.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Screenshot & Recents Protection",
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        Text(
-                            text = "Blocks screenshots and hides vault previews in app switcher (FLAG_SECURE)",
-                            fontSize = 12.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    Switch(
-                        checked = flagSecureEnabled,
-                        onCheckedChange = { viewModel.setFlagSecureEnabled(it) },
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = Color.White,
-                            checkedTrackColor = KryptxBlue
-                        )
-                    )
-                }
-            }
+            SecurityToggleRow(
+                title = "Screenshot & Recents Protection",
+                subtitle = "Blocks screenshots and hides vault previews in app switcher (FLAG_SECURE)",
+                checked = flagSecureEnabled,
+                onCheckedChange = { viewModel.setFlagSecureEnabled(it) }
+            )
 
             Spacer(modifier = Modifier.height(12.dp))
 
@@ -821,16 +734,20 @@ fun SecuritySettingsScreen(
             isCurrentlyConfigured = hasDuress,
             onDismiss = { showDuressDialog = false },
             onSetDuressPin = { pin ->
-                viewModel.setupDuressPassword(
-                    duressPin = pin,
-                    onSuccess = {
-                        showDuressDialog = false
-                        scope.launch { snackbarHostState.showSnackbar("Duress Decoy PIN configured successfully!") }
-                    },
-                    onError = { err ->
-                        scope.launch { snackbarHostState.showSnackbar(err) }
-                    }
-                )
+                try {
+                    viewModel.setupDuressPassword(
+                        duressPin = pin,
+                        onSuccess = {
+                            showDuressDialog = false
+                            scope.launch { snackbarHostState.showSnackbar("Duress Decoy PIN configured successfully!") }
+                        },
+                        onError = { err ->
+                            scope.launch { snackbarHostState.showSnackbar(err) }
+                        }
+                    )
+                } finally {
+                    com.kryptx.app.core.crypto.SecureMemory.wipe(pin)
+                }
             },
             onRemoveDuressPin = {
                 viewModel.removeDuressPassword(
@@ -852,16 +769,20 @@ fun SecuritySettingsScreen(
             isCurrentlyConfigured = hasPanic,
             onDismiss = { showPanicDialog = false },
             onSetPanicPin = { pin ->
-                viewModel.setupPanicPassword(
-                    panicPin = pin,
-                    onSuccess = {
-                        showPanicDialog = false
-                        scope.launch { snackbarHostState.showSnackbar("Panic PIN configured. DO NOT ENTER IT ACCIDENTALLY!") }
-                    },
-                    onError = { err ->
-                        scope.launch { snackbarHostState.showSnackbar(err) }
-                    }
-                )
+                try {
+                    viewModel.setupPanicPassword(
+                        panicPin = pin,
+                        onSuccess = {
+                            showPanicDialog = false
+                            scope.launch { snackbarHostState.showSnackbar("Panic PIN configured. DO NOT ENTER IT ACCIDENTALLY!") }
+                        },
+                        onError = { err ->
+                            scope.launch { snackbarHostState.showSnackbar(err) }
+                        }
+                    )
+                } finally {
+                    com.kryptx.app.core.crypto.SecureMemory.wipe(pin)
+                }
             },
             onRemovePanicPin = {
                 viewModel.removePanicPassword(

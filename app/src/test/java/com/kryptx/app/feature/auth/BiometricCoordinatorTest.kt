@@ -2,6 +2,7 @@ package com.kryptx.app.feature.auth
 
 import androidx.biometric.BiometricPrompt
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -165,7 +166,7 @@ class BiometricCoordinatorTest {
     }
 
     @Test
-    fun testTriggerUnlockSyncsBiometricPreferenceWhenVaultIsConfigured() {
+    fun testTriggerUnlockRespectsDisabledBiometricPreference() {
         val mockActivity = org.mockito.kotlin.mock<androidx.fragment.app.FragmentActivity>()
         val mockBiometricManager = org.mockito.kotlin.mock<com.kryptx.app.core.security.BiometricAuthManager>()
         org.mockito.kotlin.whenever(mockBiometricManager.canAuthenticate(org.mockito.kotlin.any())).thenReturn(true)
@@ -189,7 +190,7 @@ class BiometricCoordinatorTest {
         )
 
         coordinator.triggerUnlock(force = false)
-        assertTrue(fakePrefsRepo.biometricEnabled.value)
+        assertFalse(fakePrefsRepo.biometricEnabled.value)
     }
 
     @Test

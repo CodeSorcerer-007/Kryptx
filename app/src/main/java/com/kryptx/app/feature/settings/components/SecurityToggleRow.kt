@@ -84,7 +84,10 @@ fun SecurityToggleRow(
                 enabled = enabled,
                 colors = SwitchDefaults.colors(
                     checkedThumbColor = Color.White,
-                    checkedTrackColor = activeColor
+                    checkedTrackColor = activeColor,
+                    uncheckedThumbColor = Color(0xFFC5CFDE),
+                    uncheckedTrackColor = Color(0xFF1D283A),
+                    uncheckedBorderColor = Color(0xFF4B5B75)
                 )
             )
         }

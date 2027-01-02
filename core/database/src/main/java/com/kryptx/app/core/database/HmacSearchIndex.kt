@@ -178,19 +178,21 @@ class HmacSearchIndex {
     }
 
     /**
-     * Recomputes tokens within an already-active database transaction.
-     * Guarantees that token rekeying is atomically rolled back if the surrounding
-     * key rotation transaction fails.
+     * Recomputes tokens within an already-active database transaction using a local derived key.
+     * Does NOT replace the live in-memory search HMAC key so callers can roll back cleanly;
+     * callers must invoke [initKey] after the enclosing transaction commits.
      */
     fun reKeyAllInTransaction(db: SQLiteDatabase, newVek: ByteArray, items: List<VaultItem>) {
-        initKey(newVek)
-        withKey { key ->
+        val mac = Mac.getInstance("HmacSHA256")
+        mac.init(SecretKeySpec(newVek, "HmacSHA256"))
+        val newKey = mac.doFinal(INDEX_CONTEXT.toByteArray(Charsets.UTF_8))
+        try {
             db.delete(TABLE_SEARCH_TOKENS, null, null)
             for (item in items) {
                 if (!item.isDeleted) {
                     val tokens = buildTokenSet(item)
                     for (token in tokens) {
-                        val hmac = hmacHex(key, token)
+                        val hmac = hmacHex(newKey, token)
                         val cv = ContentValues(2).apply {
                             put(COL_ITEM_ID, item.id)
                             put(COL_TOKEN_HMAC, hmac)
@@ -202,6 +204,8 @@ class HmacSearchIndex {
                     }
                 }
             }
+        } finally {
+            SecureMemory.wipe(newKey)
         }
     }
 

@@ -19,31 +19,35 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.kryptx.app.core.crypto.SecureMemory
 import com.kryptx.app.core.designsystem.components.KryptxOutlinedButton
-import com.kryptx.app.core.designsystem.components.KryptxTextField
+import com.kryptx.app.core.designsystem.components.SecureTextField
 import com.kryptx.app.core.designsystem.theme.KryptxBlue
 
 @Composable
 fun DuressPinSetupDialog(
     isCurrentlyConfigured: Boolean,
     onDismiss: () -> Unit,
-    onSetDuressPin: (String) -> Unit,
+    onSetDuressPin: (CharArray) -> Unit,
     onRemoveDuressPin: () -> Unit
 ) {
-    var duressPin by remember { mutableStateOf("") }
-    var confirmPin by remember { mutableStateOf("") }
+    var duressPin by remember { mutableStateOf(CharArray(0)) }
+    var confirmPin by remember { mutableStateOf(CharArray(0)) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
 
+    val wipeBuffers = {
+        SecureMemory.wipe(duressPin)
+        SecureMemory.wipe(confirmPin)
+        duressPin = CharArray(0)
+        confirmPin = CharArray(0)
+    }
+
     DisposableEffect(Unit) {
-        onDispose {
-            duressPin = ""
-            confirmPin = ""
-        }
+        onDispose { wipeBuffers() }
     }
 
     val dismissAndWipe = {
-        duressPin = ""
-        confirmPin = ""
+        wipeBuffers()
         onDismiss()
     }
 
@@ -62,10 +66,11 @@ fun DuressPinSetupDialog(
                 )
                 Spacer(modifier = Modifier.height(14.dp))
 
-                KryptxTextField(
+                SecureTextField(
                     value = duressPin,
-                    onValueChange = {
-                        duressPin = it
+                    onValueChange = { updated ->
+                        SecureMemory.wipe(duressPin)
+                        duressPin = updated
                         errorMsg = null
                     },
                     label = "Duress PIN / Password",
@@ -73,10 +78,11 @@ fun DuressPinSetupDialog(
                 )
                 Spacer(modifier = Modifier.height(10.dp))
 
-                KryptxTextField(
+                SecureTextField(
                     value = confirmPin,
-                    onValueChange = {
-                        confirmPin = it
+                    onValueChange = { updated ->
+                        SecureMemory.wipe(confirmPin)
+                        confirmPin = updated
                         errorMsg = null
                     },
                     label = "Confirm Duress PIN",
@@ -99,8 +105,7 @@ fun DuressPinSetupDialog(
                         borderColor = MaterialTheme.colorScheme.error,
                         textColor = MaterialTheme.colorScheme.error,
                         onClick = {
-                            duressPin = ""
-                            confirmPin = ""
+                            wipeBuffers()
                             onRemoveDuressPin()
                         },
                         modifier = Modifier.fillMaxWidth()
@@ -111,18 +116,17 @@ fun DuressPinSetupDialog(
         confirmButton = {
             TextButton(
                 onClick = {
-                    if (duressPin.length < 4) {
+                    if (duressPin.size < 4) {
                         errorMsg = "Duress PIN must be at least 4 characters"
                         return@TextButton
                     }
-                    if (duressPin != confirmPin) {
+                    if (!duressPin.contentEquals(confirmPin)) {
                         errorMsg = "Duress PINs do not match"
                         return@TextButton
                     }
-                    val pin = duressPin
-                    duressPin = ""
-                    confirmPin = ""
-                    onSetDuressPin(pin)
+                    val pinCopy = duressPin.copyOf()
+                    wipeBuffers()
+                    onSetDuressPin(pinCopy)
                 }
             ) {
                 Text("Save Duress PIN", color = KryptxBlue, fontWeight = FontWeight.Bold)

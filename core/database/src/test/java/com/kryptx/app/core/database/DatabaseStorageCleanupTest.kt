@@ -31,7 +31,7 @@ class DatabaseStorageCleanupTest {
 
             val sharedPrefsDir = File(tempDir, "shared_prefs")
             sharedPrefsDir.mkdirs()
-            val metaFile = File(sharedPrefsDir, "kryptx_metadata_prefs.xml")
+            val metaFile = File(sharedPrefsDir, "kryptx_metadata_prefs_test_vault_db.xml")
             metaFile.writeText("<map><string name=\"test\">value</string></map>")
 
             val mockContext = Mockito.mock(Context::class.java)

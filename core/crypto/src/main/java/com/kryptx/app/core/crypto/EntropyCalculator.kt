@@ -319,7 +319,7 @@ object EntropyCalculator {
             seconds < 31_536_000.0 -> "${(seconds / 86400).toInt()} days"
             seconds < 3_153_600_000.0 -> "${(seconds / 31_536_000).toInt()} years"
             seconds < 315_360_000_000.0 -> "${(seconds / 3_153_600_000).toInt()} centuries"
-            else -> "Centuries (Unbreakable)"
+            else -> "100+ centuries"
         }
     }
 }

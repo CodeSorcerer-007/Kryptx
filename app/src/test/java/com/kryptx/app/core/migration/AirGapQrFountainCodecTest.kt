@@ -68,19 +68,17 @@ class AirGapQrFountainCodecTest {
         val partFrames = frames.drop(1)
 
         val reassembler = AirGapQrFountainCodec.FountainReassembler()
-        // Feed parts BEFORE meta frame
+        // Feed parts BEFORE meta frame — must remain Progress until meta arrives with SHA-256
         for (part in partFrames) {
             val res = reassembler.feedFrame(part)
-            // Progress until all parts received
-            assertTrue(res is AirGapQrFountainCodec.FountainReassembler.Result.Progress ||
-                       res is AirGapQrFountainCodec.FountainReassembler.Result.Complete)
+            assertTrue(res is AirGapQrFountainCodec.FountainReassembler.Result.Progress)
         }
 
-        // Feed duplicate part
+        // Duplicate part before meta must STILL not complete unverified
         val dupRes = reassembler.feedFrame(partFrames[0])
-        assertTrue(dupRes is AirGapQrFountainCodec.FountainReassembler.Result.Complete)
+        assertTrue(dupRes is AirGapQrFountainCodec.FountainReassembler.Result.Progress)
 
-        // Finally feed meta frame (confirms SHA-256)
+        // Finally feed meta frame (confirms byte size + SHA-256)
         val metaRes = reassembler.feedFrame(metaFrame)
         assertTrue(metaRes is AirGapQrFountainCodec.FountainReassembler.Result.Complete)
         val complete = metaRes as AirGapQrFountainCodec.FountainReassembler.Result.Complete

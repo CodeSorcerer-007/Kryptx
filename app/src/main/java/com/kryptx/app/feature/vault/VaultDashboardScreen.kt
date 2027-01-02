@@ -172,7 +172,7 @@ fun VaultDashboardScreen(
             }
         },
         floatingActionButton = {
-            if (!isSelectionMode) {
+            if (!isSelectionMode && allItems.isNotEmpty()) {
                 Box(
                     modifier = Modifier
                         .testTag("vault_add_item_fab")
@@ -231,7 +231,7 @@ fun VaultDashboardScreen(
                         .testTag("vault_items_list")
                         .then(if (isWideScreen) Modifier.width(380.dp) else Modifier.fillMaxWidth())
                         .fillMaxHeight(),
-                    contentPadding = PaddingValues(bottom = 100.dp)
+                    contentPadding = PaddingValues(bottom = 112.dp)
                 ) {
                 // 1. Top Header: User Profile Avatar + Welcome + Security Pulse + Lock Button
                 item {
@@ -541,54 +541,58 @@ fun VaultDashboardScreen(
                                 .animateItem()
                                 .staggeredEntrance(index = index),
                             backgroundContent = {
-                                val isDismissing = dismissState.targetValue != SwipeToDismissBoxValue.Settled
-                                val isCopyGesture = dismissState.dismissDirection == SwipeToDismissBoxValue.StartToEnd
-
-                                val swipeBg = if (isCopyGesture) {
-                                    KryptxElectricBlueGradient
+                                val direction = dismissState.dismissDirection
+                                if (direction == SwipeToDismissBoxValue.Settled) {
+                                    Spacer(modifier = Modifier.fillMaxSize())
                                 } else {
-                                    androidx.compose.ui.graphics.Brush.horizontalGradient(
-                                        listOf(KryptxRed.copy(alpha = 0.7f), KryptxRed)
-                                    )
-                                }
+                                    val isCopyGesture = direction == SwipeToDismissBoxValue.StartToEnd
 
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .clip(RoundedCornerShape(16.dp))
-                                        .background(swipeBg)
-                                        .padding(horizontal = 20.dp),
-                                    contentAlignment = if (isCopyGesture) Alignment.CenterStart else Alignment.CenterEnd
-                                ) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        if (isCopyGesture) {
-                                            Icon(
-                                                imageVector = Icons.Default.ContentCopy,
-                                                contentDescription = "Copy Secret",
-                                                tint = Color.White,
-                                                modifier = Modifier.size(22.dp)
-                                            )
-                                            Spacer(modifier = Modifier.width(8.dp))
-                                            Text(
-                                                text = "Copy Secret",
-                                                color = Color.White,
-                                                fontWeight = FontWeight.Bold,
-                                                fontSize = 13.sp
-                                            )
-                                        } else {
-                                            Icon(
-                                                imageVector = Icons.Default.Delete,
-                                                contentDescription = "Delete item",
-                                                tint = Color.White,
-                                                modifier = Modifier.size(22.dp)
-                                            )
-                                            Spacer(modifier = Modifier.width(8.dp))
-                                            Text(
-                                                text = "Delete",
-                                                color = Color.White,
-                                                fontWeight = FontWeight.Bold,
-                                                fontSize = 13.sp
-                                            )
+                                    val swipeBg = if (isCopyGesture) {
+                                        KryptxElectricBlueGradient
+                                    } else {
+                                        androidx.compose.ui.graphics.Brush.horizontalGradient(
+                                            listOf(KryptxRed.copy(alpha = 0.7f), KryptxRed)
+                                        )
+                                    }
+
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .clip(RoundedCornerShape(16.dp))
+                                            .background(swipeBg)
+                                            .padding(horizontal = 20.dp),
+                                        contentAlignment = if (isCopyGesture) Alignment.CenterStart else Alignment.CenterEnd
+                                    ) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            if (isCopyGesture) {
+                                                Icon(
+                                                    imageVector = Icons.Default.ContentCopy,
+                                                    contentDescription = "Copy Secret",
+                                                    tint = Color.White,
+                                                    modifier = Modifier.size(22.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(8.dp))
+                                                Text(
+                                                    text = "Copy Secret",
+                                                    color = Color.White,
+                                                    fontWeight = FontWeight.Bold,
+                                                    fontSize = 13.sp
+                                                )
+                                            } else {
+                                                Icon(
+                                                    imageVector = Icons.Default.Delete,
+                                                    contentDescription = "Delete item",
+                                                    tint = Color.White,
+                                                    modifier = Modifier.size(22.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(8.dp))
+                                                Text(
+                                                    text = "Delete",
+                                                    color = Color.White,
+                                                    fontWeight = FontWeight.Bold,
+                                                    fontSize = 13.sp
+                                                )
+                                            }
                                         }
                                     }
                                 }

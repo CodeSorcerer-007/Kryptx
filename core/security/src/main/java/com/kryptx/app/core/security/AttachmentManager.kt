@@ -30,7 +30,17 @@ class AttachmentManager(
     companion object {
         const val MAX_ATTACHMENT_SIZE = 50 * 1024 * 1024L // 50MB maximum attachment ceiling
         private const val CHUNK_SIZE = 64 * 1024 // 64 KB per authenticated chunk
-        private const val MAGIC_HEADER = 0x4B525950 // 'KRYP'
+        private const val MAGIC_HEADER_V1 = 0x4B525950 // 'KRYP' (legacy read-only compatibility)
+        private const val MAGIC_HEADER_V2 = 0x4B525932 // 'KRY2' (binds file ID + final EOF flag)
+
+        private fun buildChunkAadV2(encryptedFileName: String, chunkIndex: Int, isFinal: Boolean): ByteArray {
+            val nameBytes = encryptedFileName.toByteArray(Charsets.UTF_8)
+            return ByteBuffer.allocate(5 + nameBytes.size)
+                .putInt(chunkIndex)
+                .put(if (isFinal) 1.toByte() else 0.toByte())
+                .put(nameBytes)
+                .array()
+        }
     }
 
     private val attachmentsDir: File
@@ -118,32 +128,66 @@ class AttachmentManager(
 
             try {
                 FileOutputStream(targetFile).use { fos ->
-                    // Write Magic Header & Chunk Size
+                    // Write V2 Magic Header & Chunk Size
                     val headerBuf = ByteBuffer.allocate(8)
-                    headerBuf.putInt(MAGIC_HEADER)
+                    headerBuf.putInt(MAGIC_HEADER_V2)
                     headerBuf.putInt(CHUNK_SIZE)
                     fos.write(headerBuf.array())
 
-                    var bytesRead: Int
-                    var chunkIndex = 0
-                    while (inputStream.read(buffer).also { bytesRead = it } != -1) {
-                        totalPlainBytes += bytesRead
-                        if (totalPlainBytes > MAX_ATTACHMENT_SIZE) {
-                            com.kryptx.app.core.security.SecurityLogger.warn(
-                                "AttachmentManager",
-                                "Attachment stream '$fileName' exceeded 50MB size limit"
-                            )
-                            throw IllegalArgumentException("Attachment exceeds maximum allowed size of 50MB")
+                    val readChunk = { dest: ByteArray ->
+                        var total = 0
+                        while (total < dest.size) {
+                            val r = inputStream.read(dest, total, dest.size - total)
+                            if (r == -1) break
+                            total += r
                         }
-                        val chunkPlaintext = if (bytesRead == CHUNK_SIZE) buffer else buffer.copyOf(bytesRead)
-                        val aad = ByteBuffer.allocate(4).putInt(chunkIndex).array()
-                        val encryptedChunk = CryptoEngine.encrypt(chunkPlaintext, activeVek, aad)
+                        total
+                    }
 
-                        // Write 4-byte chunk length + chunk bytes
-                        val lenBuf = ByteBuffer.allocate(4).putInt(encryptedChunk.size).array()
-                        fos.write(lenBuf)
-                        fos.write(encryptedChunk)
-                        chunkIndex++
+                    var chunkIndex = 0
+                    var currentSize = readChunk(buffer)
+                    val nextBuffer = ByteArray(CHUNK_SIZE)
+                    try {
+                        if (currentSize == 0) {
+                            // Authenticate empty files with an explicit final zero-length chunk
+                            val aad = buildChunkAadV2(encryptedFileName, 0, true)
+                            val encryptedChunk = CryptoEngine.encrypt(ByteArray(0), activeVek, aad)
+                            fos.write(ByteBuffer.allocate(4).putInt(encryptedChunk.size).array())
+                            fos.write(encryptedChunk)
+                        } else {
+                            var activeBuf = buffer
+                            var pendingBuf = nextBuffer
+                            while (currentSize > 0) {
+                                totalPlainBytes += currentSize
+                                if (totalPlainBytes > MAX_ATTACHMENT_SIZE) {
+                                    com.kryptx.app.core.security.SecurityLogger.warn(
+                                        "AttachmentManager",
+                                        "Attachment stream '$fileName' exceeded 50MB size limit"
+                                    )
+                                    throw IllegalArgumentException("Attachment exceeds maximum allowed size of 50MB")
+                                }
+                                val nextSize = readChunk(pendingBuf)
+                                val isFinal = (nextSize == 0)
+                                val chunkPlaintext = if (currentSize == CHUNK_SIZE) activeBuf else activeBuf.copyOf(currentSize)
+                                val aad = buildChunkAadV2(encryptedFileName, chunkIndex, isFinal)
+                                val encryptedChunk = try {
+                                    CryptoEngine.encrypt(chunkPlaintext, activeVek, aad)
+                                } finally {
+                                    if (chunkPlaintext !== activeBuf) SecureMemory.wipe(chunkPlaintext)
+                                }
+
+                                fos.write(ByteBuffer.allocate(4).putInt(encryptedChunk.size).array())
+                                fos.write(encryptedChunk)
+                                chunkIndex++
+
+                                val tmp = activeBuf
+                                activeBuf = pendingBuf
+                                pendingBuf = tmp
+                                currentSize = nextSize
+                            }
+                        }
+                    } finally {
+                        SecureMemory.wipe(nextBuffer)
                     }
                 }
 
@@ -212,8 +256,11 @@ class AttachmentManager(
                     if (headerRead != 8) return@withVaultKey false
 
                     val magic = ByteBuffer.wrap(headerBuf, 0, 4).int
-                    if (magic != MAGIC_HEADER) {
-                        // Fallback to legacy non-chunked single-payload decrypt
+                    if (magic != MAGIC_HEADER_V1 && magic != MAGIC_HEADER_V2) {
+                        // Bounded fallback to legacy non-chunked single-payload decrypt
+                        if (encryptedFile.length() > MAX_ATTACHMENT_SIZE + 1024L * 1024L) {
+                            return@withVaultKey false
+                        }
                         val fullEncrypted = encryptedFile.readBytes()
                         val decrypted = CryptoEngine.decrypt(fullEncrypted, activeVek)
                         outputStream.write(decrypted)
@@ -221,26 +268,76 @@ class AttachmentManager(
                         return@withVaultKey true
                     }
 
+                    val isV2 = (magic == MAGIC_HEADER_V2)
+                    val canonicalFileName = encryptedFile.name
                     var chunkIndex = 0
+                    var sawFinalChunk = false
                     val lenBuf = ByteArray(4)
-                    while (fis.read(lenBuf) == 4) {
-                        val chunkLen = ByteBuffer.wrap(lenBuf).int
-                        // Defensive guard: reject negative or abnormally huge chunks (> 10 MB) from corrupted files
-                        if (chunkLen <= 0 || chunkLen > 10 * 1024 * 1024) return@withVaultKey false
-                        val encryptedChunk = ByteArray(chunkLen)
-                        var readSoFar = 0
-                        while (readSoFar < chunkLen) {
-                            val r = fis.read(encryptedChunk, readSoFar, chunkLen - readSoFar)
-                            if (r == -1) break
-                            readSoFar += r
-                        }
-                        if (readSoFar != chunkLen) return@withVaultKey false
 
-                        val aad = ByteBuffer.allocate(4).putInt(chunkIndex).array()
-                        val decryptedChunk = CryptoEngine.decrypt(encryptedChunk, activeVek, aad)
-                        outputStream.write(decryptedChunk)
-                        SecureMemory.wipe(decryptedChunk)
-                        chunkIndex++
+                    val readNextChunk: () -> ByteArray? = {
+                        val first = fis.read(lenBuf, 0, 1)
+                        if (first == -1) {
+                            null
+                        } else {
+                            var lenRead = first
+                            while (lenRead < 4) {
+                                val r = fis.read(lenBuf, lenRead, 4 - lenRead)
+                                if (r == -1) throw IllegalStateException("Truncated chunk length")
+                                lenRead += r
+                            }
+                            val chunkLen = ByteBuffer.wrap(lenBuf).int
+                            // Defensive guard: reject negative or abnormally huge chunks (> 10 MB) from corrupted files
+                            if (chunkLen <= 0 || chunkLen > 10 * 1024 * 1024) {
+                                throw IllegalStateException("Invalid chunk length: $chunkLen")
+                            }
+                            val encryptedChunk = ByteArray(chunkLen)
+                            var readSoFar = 0
+                            while (readSoFar < chunkLen) {
+                                val r = fis.read(encryptedChunk, readSoFar, chunkLen - readSoFar)
+                                if (r == -1) break
+                                readSoFar += r
+                            }
+                            if (readSoFar != chunkLen) {
+                                throw IllegalStateException("Unexpected EOF reading chunk")
+                            }
+                            encryptedChunk
+                        }
+                    }
+
+                    if (isV2) {
+                        var currentChunk = readNextChunk() ?: return@withVaultKey false
+                        while (true) {
+                            val nextChunk = readNextChunk()
+                            val isFinal = (nextChunk == null)
+                            val aad = buildChunkAadV2(canonicalFileName, chunkIndex, isFinal)
+                            val decryptedChunk = CryptoEngine.decrypt(currentChunk, activeVek, aad)
+                            try {
+                                if (decryptedChunk.isNotEmpty()) {
+                                    outputStream.write(decryptedChunk)
+                                }
+                            } finally {
+                                SecureMemory.wipe(decryptedChunk)
+                            }
+                            chunkIndex++
+                            if (isFinal) {
+                                sawFinalChunk = true
+                                break
+                            }
+                            currentChunk = nextChunk
+                        }
+                        if (!sawFinalChunk) return@withVaultKey false
+                    } else {
+                        while (true) {
+                            val encryptedChunk = readNextChunk() ?: break
+                            val aad = ByteBuffer.allocate(4).putInt(chunkIndex).array()
+                            val decryptedChunk = CryptoEngine.decrypt(encryptedChunk, activeVek, aad)
+                            try {
+                                outputStream.write(decryptedChunk)
+                            } finally {
+                                SecureMemory.wipe(decryptedChunk)
+                            }
+                            chunkIndex++
+                        }
                     }
                 }
                 true

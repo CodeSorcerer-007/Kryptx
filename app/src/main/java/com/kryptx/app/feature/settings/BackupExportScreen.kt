@@ -797,6 +797,9 @@ fun BackupExportScreen(
 
     if (showAirGapReceiverDialog) {
         val reassembler = remember { AirGapQrFountainCodec.FountainReassembler() }
+        DisposableEffect(Unit) {
+            onDispose { reassembler.reset() }
+        }
         var receiverStatus by remember { mutableStateOf("Point camera at transmitting device...") }
 
         AlertDialog(
@@ -904,7 +907,7 @@ fun BackupExportScreen(
                                         color = if (isSelected) KryptxCyan else MaterialTheme.colorScheme.onSurface
                                     )
                                     Text(
-                                        text = "$k shards required to unlock, $n shards generated",
+                                        text = "$k shards required to reconstruct backup, $n shards generated",
                                         fontSize = 11.sp,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )

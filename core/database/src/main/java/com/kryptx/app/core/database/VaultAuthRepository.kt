@@ -135,12 +135,14 @@ class VaultAuthRepositoryImpl(
             decoyDbHelper.setDatabaseKey(dbKey)
             SecureMemory.wipe(dbKey)
 
-            // Plausible Deniability: Pre-seed decoy database on disk and generate dummy duress metadata
-            // so kryptx_sys_cache.db and duress metadata rows exist from day 1 for all vaults.
+            // Plausible Deniability: Seed isolated decoy metadata prefs and clear the decoy DB key immediately
+            // so the decoy helper never retains the real vault's page key in RAM.
             try {
                 decoyDbHelper.setMetadata("cache_initialized", "true")
             } catch (e: Exception) {
                 SecurityLogger.trace("VaultAuthRepository", "Initial decoy DB structure pre-seed", e)
+            } finally {
+                decoyDbHelper.clearDatabaseKey()
             }
 
             val dummyDuressSalt = KeyDerivation.generateSalt()
@@ -280,14 +282,13 @@ class VaultAuthRepositoryImpl(
                 vek = CryptoEngine.decrypt(tokenBytes, derivedMasterKey)
 
                 val dbKey = deriveSqlCipherKey(vek)
-                dbHelper.setDatabaseKey(dbKey)
-                SecureMemory.wipe(dbKey)
-
-                sessionManager.unlock(vek, isDecoy = false)
-                sessionManager.withVaultKey { activeKey ->
-                    dbHelper.loadAllItems(activeKey)
+                try {
+                    dbHelper.setDatabaseKey(dbKey)
+                } finally {
+                    SecureMemory.wipe(dbKey)
                 }
-                success = true
+
+                dbHelper.loadAllItems(vek)
                 if (kdfAlgorithm == KeyDerivation.KdfAlgorithm.ARGON2ID.identifier && memoryKb == null) {
                     dbHelper.setMetadataBatch(
                         mapOf(
@@ -352,6 +353,15 @@ class VaultAuthRepositoryImpl(
                 }
 
                 onAuditInvalidated?.invoke()
+                sessionManager.unlock(vek, isDecoy = false)
+                success = true
+            } catch (secEx: SecurityException) {
+                SecurityLogger.error("VaultAuthRepository", "Security error during vault unlock (memory lock or keystore violation)", secEx)
+                return@withContext KryptxResult.Error(
+                    KryptxErrorType.UNKNOWN,
+                    "Secure memory protection error prevented unlock: ${secEx.message}",
+                    secEx
+                )
             } catch (e: Exception) {
                 // Decryption failure is expected when the password is wrong — this is a normal fallthrough.
                 // Trace-log to aid diagnostics without exposing details at higher severity.
@@ -521,14 +531,7 @@ class VaultAuthRepositoryImpl(
         val intermediateBuffer = ByteArray(64)
         try {
             val wrappedBytes = base64Decode(wrappedBase64)
-            val decryptedLen = try {
-                keystoreManager.unwrapWithCipher(cipher, wrappedBytes, intermediateBuffer)
-            } catch (_: Throwable) {
-                val legacyDecrypted = keystoreManager.unwrapWithCipher(cipher, wrappedBytes)
-                System.arraycopy(legacyDecrypted, 0, intermediateBuffer, 0, legacyDecrypted.size)
-                SecureMemory.wipe(legacyDecrypted)
-                legacyDecrypted.size
-            }
+            val decryptedLen = keystoreManager.unwrapWithCipher(cipher, wrappedBytes, intermediateBuffer)
 
             vek = ByteArray(decryptedLen)
             System.arraycopy(intermediateBuffer, 0, vek, 0, decryptedLen)
@@ -541,10 +544,8 @@ class VaultAuthRepositoryImpl(
                 SecureMemory.wipe(dbKey)
             }
 
+            dbHelper.loadAllItems(vek)
             sessionManager.unlock(vek)
-            sessionManager.withVaultKey { activeKey ->
-                dbHelper.loadAllItems(activeKey)
-            }
             onAuditInvalidated?.invoke()
             KryptxResult.Success(Unit)
         } catch (e: Exception) {

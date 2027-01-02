@@ -88,9 +88,6 @@ class BiometricCoordinator(
                 return
             }
 
-            if (vaultRepository.isBiometricsConfigured() && !preferencesRepository.biometricEnabled.value) {
-                preferencesRepository.setBiometricEnabled(true)
-            }
             val isConfigured = vaultRepository.isBiometricsConfigured() && preferencesRepository.biometricEnabled.value
             if (!isConfigured) {
                 isPromptingBiometrics.set(false)

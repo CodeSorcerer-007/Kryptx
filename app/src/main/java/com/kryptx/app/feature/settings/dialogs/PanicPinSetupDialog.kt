@@ -29,8 +29,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.kryptx.app.core.crypto.SecureMemory
 import com.kryptx.app.core.designsystem.components.KryptxOutlinedButton
-import com.kryptx.app.core.designsystem.components.KryptxTextField
+import com.kryptx.app.core.designsystem.components.SecureTextField
 import com.kryptx.app.core.designsystem.theme.KryptxBlue
 import com.kryptx.app.core.designsystem.theme.KryptxEmerald
 
@@ -38,25 +39,28 @@ import com.kryptx.app.core.designsystem.theme.KryptxEmerald
 fun PanicPinSetupDialog(
     isCurrentlyConfigured: Boolean,
     onDismiss: () -> Unit,
-    onSetPanicPin: (String) -> Unit,
+    onSetPanicPin: (CharArray) -> Unit,
     onRemovePanicPin: () -> Unit
 ) {
-    var panicPin by remember { mutableStateOf("") }
-    var confirmPin by remember { mutableStateOf("") }
+    var panicPin by remember { mutableStateOf(CharArray(0)) }
+    var confirmPin by remember { mutableStateOf(CharArray(0)) }
     var acknowledgedSafety by remember { mutableStateOf(false) }
     var simulatedDrillActive by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
 
+    val wipeBuffers = {
+        SecureMemory.wipe(panicPin)
+        SecureMemory.wipe(confirmPin)
+        panicPin = CharArray(0)
+        confirmPin = CharArray(0)
+    }
+
     DisposableEffect(Unit) {
-        onDispose {
-            panicPin = ""
-            confirmPin = ""
-        }
+        onDispose { wipeBuffers() }
     }
 
     val dismissAndWipe = {
-        panicPin = ""
-        confirmPin = ""
+        wipeBuffers()
         onDismiss()
     }
 
@@ -76,10 +80,11 @@ fun PanicPinSetupDialog(
                 )
                 Spacer(modifier = Modifier.height(14.dp))
 
-                KryptxTextField(
+                SecureTextField(
                     value = panicPin,
-                    onValueChange = {
-                        panicPin = it
+                    onValueChange = { updated ->
+                        SecureMemory.wipe(panicPin)
+                        panicPin = updated
                         errorMsg = null
                     },
                     label = "Panic PIN / Password",
@@ -87,10 +92,11 @@ fun PanicPinSetupDialog(
                 )
                 Spacer(modifier = Modifier.height(10.dp))
 
-                KryptxTextField(
+                SecureTextField(
                     value = confirmPin,
-                    onValueChange = {
-                        confirmPin = it
+                    onValueChange = { updated ->
+                        SecureMemory.wipe(confirmPin)
+                        confirmPin = updated
                         errorMsg = null
                     },
                     label = "Confirm Panic PIN",
@@ -161,7 +167,7 @@ fun PanicPinSetupDialog(
                     borderColor = KryptxBlue,
                     textColor = KryptxBlue,
                     onClick = {
-                        if (panicPin.length >= 4 && panicPin == confirmPin) {
+                        if (panicPin.size >= 4 && panicPin.contentEquals(confirmPin)) {
                             simulatedDrillActive = true
                             errorMsg = null
                         } else {
@@ -177,7 +183,10 @@ fun PanicPinSetupDialog(
                         text = "Disable Panic Protocol",
                         borderColor = MaterialTheme.colorScheme.error,
                         textColor = MaterialTheme.colorScheme.error,
-                        onClick = onRemovePanicPin,
+                        onClick = {
+                            wipeBuffers()
+                            onRemovePanicPin()
+                        },
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
@@ -187,18 +196,17 @@ fun PanicPinSetupDialog(
             TextButton(
                 enabled = acknowledgedSafety,
                 onClick = {
-                    if (panicPin.length < 4) {
+                    if (panicPin.size < 4) {
                         errorMsg = "Panic PIN must be at least 4 characters"
                         return@TextButton
                     }
-                    if (panicPin != confirmPin) {
+                    if (!panicPin.contentEquals(confirmPin)) {
                         errorMsg = "Panic PINs do not match"
                         return@TextButton
                     }
-                    val pin = panicPin
-                    panicPin = ""
-                    confirmPin = ""
-                    onSetPanicPin(pin)
+                    val pinCopy = panicPin.copyOf()
+                    wipeBuffers()
+                    onSetPanicPin(pinCopy)
                 }
             ) {
                 Text(
@@ -209,7 +217,7 @@ fun PanicPinSetupDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel") }
+            TextButton(onClick = dismissAndWipe) { Text("Cancel") }
         }
     )
 }

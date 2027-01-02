@@ -141,33 +141,34 @@ fun VaultItemDetailScreen(
         },
         topBar = {
             KryptxTopBar(
-                title = if (isFocusMode) "Focus Mode" else "Credential Detail",
+                title = if (isFocusMode) "Focus" else "Detail",
                 showBackButton = true,
                 onBackClick = safeNavigateBack,
                 actions = {
                     KryptxCircleIconButton(
                         icon = Icons.Default.CenterFocusStrong,
                         contentDescription = if (isFocusMode) "Exit Focus Mode" else "Enter Focus Mode",
+                        size = 38.dp,
                         iconTint = if (isFocusMode) KryptxBlue else MaterialTheme.colorScheme.onSurface,
                         onClick = { isFocusMode = !isFocusMode }
                     )
-                    Spacer(modifier = Modifier.width(8.dp))
                     KryptxCircleIconButton(
                         icon = if (item.isFavorite) Icons.Default.Bookmark else Icons.Outlined.BookmarkBorder,
                         contentDescription = "Favorite",
+                        size = 38.dp,
                         iconTint = if (item.isFavorite) KryptxAmber else MaterialTheme.colorScheme.onSurface,
                         onClick = { viewModel.toggleFavorite(item.id) }
                     )
-                    Spacer(modifier = Modifier.width(8.dp))
                     KryptxCircleIconButton(
                         icon = Icons.Default.Edit,
                         contentDescription = "Edit Item",
+                        size = 38.dp,
                         onClick = { onNavigateToEdit(item.id) }
                     )
-                    Spacer(modifier = Modifier.width(8.dp))
                     KryptxCircleIconButton(
                         icon = Icons.Default.Delete,
                         contentDescription = "Delete Item",
+                        size = 38.dp,
                         iconTint = KryptxRed,
                         onClick = { showDeleteDialog = true }
                     )

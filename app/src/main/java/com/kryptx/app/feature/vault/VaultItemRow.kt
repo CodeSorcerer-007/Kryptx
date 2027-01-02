@@ -47,6 +47,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -91,12 +92,14 @@ fun VaultItemRow(
     val scope = rememberCoroutineScope()
     val view = LocalView.current
 
+    val baseBg = MaterialTheme.colorScheme.background
+    val targetBg = when {
+        isSelected -> KryptxBlue.copy(alpha = 0.22f).compositeOver(baseBg)
+        isCopied -> KryptxEmerald.copy(alpha = 0.16f).compositeOver(baseBg)
+        else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f).compositeOver(baseBg)
+    }
     val backgroundColor by animateColorAsState(
-        targetValue = when {
-            isSelected -> KryptxBlue.copy(alpha = 0.22f)
-            isCopied -> KryptxEmerald.copy(alpha = 0.16f)
-            else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
-        },
+        targetValue = targetBg,
         label = "bgColor"
     )
 

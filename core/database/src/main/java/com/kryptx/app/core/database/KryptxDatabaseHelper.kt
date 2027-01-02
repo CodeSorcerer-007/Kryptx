@@ -269,13 +269,31 @@ open class KryptxDatabaseHelper(
      */
     fun isDegradedStorageMode(): Boolean = isDegradedStorage
 
+    private val isDefaultDatabase: Boolean
+        get() = databaseName == DATABASE_NAME
+
+    private val sanitizedDbSuffix: String
+        get() = databaseName.replace(Regex("[^A-Za-z0-9_]"), "_")
+
+    internal val metadataPrefsName: String
+        get() = if (isDefaultDatabase) "kryptx_metadata_prefs" else "kryptx_metadata_prefs_$sanitizedDbSuffix"
+
+    internal val fallbackMetadataPrefsName: String
+        get() = if (isDefaultDatabase) "kryptx_metadata_prefs_fallback" else "kryptx_metadata_prefs_fallback_$sanitizedDbSuffix"
+
+    internal val fallbackKeyFileName: String
+        get() = if (isDefaultDatabase) ".sys_meta_k" else ".sys_meta_k_$sanitizedDbSuffix"
+
+    internal val attachmentsDirName: String
+        get() = if (isDefaultDatabase) "vault_attachments" else "vault_attachments_$sanitizedDbSuffix"
+
     private fun getSecurePrefs(): android.content.SharedPreferences? {
         cachedPrefs?.let { return it }
         return synchronized(this) {
             cachedPrefs ?: try {
                 androidx.security.crypto.EncryptedSharedPreferences.create(
                     context,
-                    "kryptx_metadata_prefs",
+                    metadataPrefsName,
                     androidx.security.crypto.MasterKey.Builder(context)
                         .setKeyScheme(androidx.security.crypto.MasterKey.KeyScheme.AES256_GCM)
                         .build(),
@@ -291,7 +309,7 @@ open class KryptxDatabaseHelper(
                     t
                 )
                 try {
-                    context.getSharedPreferences("kryptx_metadata_prefs_fallback", android.content.Context.MODE_PRIVATE)
+                    context.getSharedPreferences(fallbackMetadataPrefsName, android.content.Context.MODE_PRIVATE)
                 } catch (_: Throwable) {
                     null
                 }
@@ -323,7 +341,7 @@ open class KryptxDatabaseHelper(
                 val key = ByteArray(32)
                 var loaded = false
                 val filesDir = try { context.filesDir } catch (_: Throwable) { null }
-                val keyFile = if (filesDir != null) File(filesDir, ".sys_meta_k") else null
+                val keyFile = if (filesDir != null) File(filesDir, fallbackKeyFileName) else null
                 if (keyFile != null && keyFile.exists() && keyFile.length() == 32L) {
                     try {
                         keyFile.inputStream().use { it.read(key) }
@@ -387,7 +405,11 @@ open class KryptxDatabaseHelper(
                 javax.crypto.spec.GCMParameterSpec(128, iv)
             )
             val decryptedBytes = cipher.doFinal(ct)
-            String(decryptedBytes, Charsets.UTF_8)
+            try {
+                String(decryptedBytes, Charsets.UTF_8)
+            } finally {
+                com.kryptx.app.core.crypto.SecureMemory.wipe(decryptedBytes)
+            }
         } catch (t: Throwable) {
             com.kryptx.app.core.security.SecurityLogger.warn("KryptxDatabaseHelper", "Fallback software decryption failed", t)
             rawValue
@@ -825,6 +847,7 @@ open class KryptxDatabaseHelper(
     open suspend fun reEncryptVaultWithNewKey(oldKey: ByteArray, newKey: ByteArray): Int = withContext(Dispatchers.IO) {
         val db = writableDatabase
         var updatedCount = 0
+        var stagedAttachments: List<Pair<File, File>> = emptyList()
 
         db.beginTransaction()
         try {
@@ -874,7 +897,7 @@ open class KryptxDatabaseHelper(
                 }
             }
 
-            // Atomically update search tokens inside the transaction
+            // Atomically update search tokens inside the transaction without mutating live HMAC key yet
             try {
                 searchIndex.reKeyAllInTransaction(db, newKey, _itemsFlow.value)
             } catch (e: Exception) {
@@ -884,34 +907,85 @@ open class KryptxDatabaseHelper(
                 throw e
             }
 
-            // Re-encrypt disk attachments under the new key
-            reEncryptAttachmentsOnDisk(oldKey, newKey)
+            // Stage re-encrypted disk attachments as .tmp files BEFORE committing SQLite transaction
+            stagedAttachments = stageReEncryptAttachmentsOnDisk(oldKey, newKey)
 
             db.setTransactionSuccessful()
+        } catch (e: Exception) {
+            discardStagedAttachments(stagedAttachments)
+            throw e
         } finally {
-            db.endTransaction()
+            try {
+                db.endTransaction()
+            } catch (endEx: Exception) {
+                discardStagedAttachments(stagedAttachments)
+                throw endEx
+            }
         }
+
+        // Only update the live HMAC search key and replace attachment files AFTER SQLite commit succeeds
+        searchIndex.initKey(newKey)
+        commitStagedAttachments(stagedAttachments)
 
         loadAllItems(newKey)
         updatedCount
     }
 
-    /**
-     * Atomically re-encrypts all disk-backed attachment files from oldKey to newKey.
-     * Uses temporary files and atomic renaming to prevent data loss or corruption during VEK rotation.
-     */
-    open suspend fun reEncryptAttachmentsOnDisk(oldKey: ByteArray, newKey: ByteArray): Unit = withContext(Dispatchers.IO) {
-        val attachmentsDir = File(context.filesDir, "vault_attachments")
-        if (!attachmentsDir.exists() || !attachmentsDir.isDirectory) return@withContext
-        val files = attachmentsDir.listFiles { f -> f.extension == "enc" } ?: return@withContext
-        if (files.isEmpty()) return@withContext
+    private fun buildChunkAadV2(fileName: String, chunkIndex: Int, isFinal: Boolean): ByteArray {
+        val nameBytes = fileName.toByteArray(Charsets.UTF_8)
+        return ByteBuffer.allocate(5 + nameBytes.size)
+            .putInt(chunkIndex)
+            .put(if (isFinal) 1.toByte() else 0.toByte())
+            .put(nameBytes)
+            .array()
+    }
 
-        val magicHeader = 0x4B525950 // 'KRYP'
+    private fun discardStagedAttachments(tempPairs: List<Pair<File, File>>) {
+        for ((_, tempFile) in tempPairs) {
+            try {
+                if (tempFile.exists()) tempFile.delete()
+            } catch (_: Exception) {}
+        }
+    }
+
+    private fun commitStagedAttachments(tempPairs: List<Pair<File, File>>) {
+        for ((origFile, tempFile) in tempPairs) {
+            try {
+                java.nio.file.Files.move(
+                    tempFile.toPath(),
+                    origFile.toPath(),
+                    java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING
+                )
+            } catch (_: Exception) {
+                java.nio.file.Files.move(
+                    tempFile.toPath(),
+                    origFile.toPath(),
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING
+                )
+            }
+        }
+    }
+
+    /**
+     * Stages re-encrypted attachment temp files using the KRY2 authenticated chunk format
+     * (binding chunk index, final-chunk EOF flag, and attachment filename in AAD).
+     */
+    internal suspend fun stageReEncryptAttachmentsOnDisk(oldKey: ByteArray, newKey: ByteArray): List<Pair<File, File>> = withContext(Dispatchers.IO) {
+        val attachmentsDir = File(context.filesDir, attachmentsDirName)
+        if (!attachmentsDir.exists() || !attachmentsDir.isDirectory) return@withContext emptyList()
+        val files = attachmentsDir.listFiles { f -> f.extension == "enc" } ?: return@withContext emptyList()
+        if (files.isEmpty()) return@withContext emptyList()
+
+        val magicHeaderV1 = 0x4B525950 // 'KRYP'
+        val magicHeaderV2 = 0x4B525932 // 'KRY2'
+        val maxLegacyBytes = 50L * 1024L * 1024L + 1024L * 1024L
         val tempPairs = mutableListOf<Pair<File, File>>()
 
         try {
             for (file in files) {
                 val tempFile = File(attachmentsDir, "${file.name}.tmp")
+                tempPairs.add(file to tempFile)
                 FileInputStream(file).use { fis ->
                     val headerBuf = ByteArray(8)
                     val headerRead = fis.read(headerBuf)
@@ -919,8 +993,12 @@ open class KryptxDatabaseHelper(
                         throw IllegalStateException("Attachment header corrupt for ${file.name}")
                     }
                     val magic = ByteBuffer.wrap(headerBuf, 0, 4).int
-                    if (magic != magicHeader) {
-                        // Legacy single-payload format
+                    val chunkSize = ByteBuffer.wrap(headerBuf, 4, 4).int
+                    if (magic != magicHeaderV1 && magic != magicHeaderV2) {
+                        // Legacy single-payload format with bounded read guard
+                        if (file.length() > maxLegacyBytes) {
+                            throw IllegalStateException("Legacy attachment exceeds size cap: ${file.name}")
+                        }
                         val fullEncrypted = file.readBytes()
                         val decrypted = CryptoEngine.decrypt(fullEncrypted, oldKey)
                         val reEncrypted = try {
@@ -931,69 +1009,100 @@ open class KryptxDatabaseHelper(
                         tempFile.writeBytes(reEncrypted)
                         com.kryptx.app.core.crypto.SecureMemory.wipe(reEncrypted)
                     } else {
-                        // Chunked format
+                        val isV2 = (magic == magicHeaderV2)
+                        val outHeader = ByteBuffer.allocate(8)
+                            .putInt(magicHeaderV2)
+                            .putInt(chunkSize)
+                            .array()
                         FileOutputStream(tempFile).use { fos ->
-                            fos.write(headerBuf) // Retain magic and chunk size
+                            fos.write(outHeader)
                             var chunkIndex = 0
                             val lenBuf = ByteArray(4)
-                            while (fis.read(lenBuf) == 4) {
-                                val chunkLen = ByteBuffer.wrap(lenBuf).int
-                                if (chunkLen <= 0 || chunkLen > 10 * 1024 * 1024) {
-                                    throw IllegalStateException("Corrupted chunk length $chunkLen in ${file.name}")
+                            val readChunk: () -> ByteArray? = {
+                                val firstByte = fis.read(lenBuf, 0, 1)
+                                if (firstByte == -1) {
+                                    null
+                                } else {
+                                    var lenRead = firstByte
+                                    while (lenRead < 4) {
+                                        val r = fis.read(lenBuf, lenRead, 4 - lenRead)
+                                        if (r == -1) throw IllegalStateException("Truncated chunk length in ${file.name}")
+                                        lenRead += r
+                                    }
+                                    val chunkLen = ByteBuffer.wrap(lenBuf).int
+                                    if (chunkLen <= 0 || chunkLen > 10 * 1024 * 1024) {
+                                        throw IllegalStateException("Corrupted chunk length $chunkLen in ${file.name}")
+                                    }
+                                    val encryptedChunk = ByteArray(chunkLen)
+                                    var readSoFar = 0
+                                    while (readSoFar < chunkLen) {
+                                        val r = fis.read(encryptedChunk, readSoFar, chunkLen - readSoFar)
+                                        if (r == -1) break
+                                        readSoFar += r
+                                    }
+                                    if (readSoFar != chunkLen) {
+                                        throw IllegalStateException("Unexpected EOF in ${file.name}")
+                                    }
+                                    encryptedChunk
                                 }
-                                val encryptedChunk = ByteArray(chunkLen)
-                                var readSoFar = 0
-                                while (readSoFar < chunkLen) {
-                                    val r = fis.read(encryptedChunk, readSoFar, chunkLen - readSoFar)
-                                    if (r == -1) break
-                                    readSoFar += r
+                            }
+
+                            var currentChunk = readChunk()
+                            if (currentChunk == null) {
+                                if (isV2) {
+                                    throw IllegalStateException("Missing final chunk marker in ${file.name}")
                                 }
-                                if (readSoFar != chunkLen) {
-                                    throw IllegalStateException("Unexpected EOF in ${file.name}")
+                                // Empty legacy v1 file -> emit authenticated empty final chunk in v2
+                                val emptyAad = buildChunkAadV2(file.name, 0, true)
+                                val emptyEnc = CryptoEngine.encrypt(ByteArray(0), newKey, emptyAad)
+                                fos.write(ByteBuffer.allocate(4).putInt(emptyEnc.size).array())
+                                fos.write(emptyEnc)
+                            } else {
+                                while (currentChunk != null) {
+                                    val nextChunk = readChunk()
+                                    val isFinal = (nextChunk == null)
+                                    val oldAad = if (isV2) {
+                                        buildChunkAadV2(file.name, chunkIndex, isFinal)
+                                    } else {
+                                        ByteBuffer.allocate(4).putInt(chunkIndex).array()
+                                    }
+                                    val decryptedChunk = CryptoEngine.decrypt(currentChunk, oldKey, oldAad)
+                                    val newAad = buildChunkAadV2(file.name, chunkIndex, isFinal)
+                                    val newEncryptedChunk = try {
+                                        CryptoEngine.encrypt(decryptedChunk, newKey, newAad)
+                                    } finally {
+                                        com.kryptx.app.core.crypto.SecureMemory.wipe(decryptedChunk)
+                                    }
+                                    fos.write(ByteBuffer.allocate(4).putInt(newEncryptedChunk.size).array())
+                                    fos.write(newEncryptedChunk)
+                                    chunkIndex++
+                                    currentChunk = nextChunk
                                 }
-                                val aad = ByteBuffer.allocate(4).putInt(chunkIndex).array()
-                                val decryptedChunk = CryptoEngine.decrypt(encryptedChunk, oldKey, aad)
-                                val newEncryptedChunk = try {
-                                    CryptoEngine.encrypt(decryptedChunk, newKey, aad)
-                                } finally {
-                                    com.kryptx.app.core.crypto.SecureMemory.wipe(decryptedChunk)
-                                }
-                                val newLenBuf = ByteBuffer.allocate(4).putInt(newEncryptedChunk.size).array()
-                                fos.write(newLenBuf)
-                                fos.write(newEncryptedChunk)
-                                chunkIndex++
                             }
                         }
                     }
                 }
-                tempPairs.add(file to tempFile)
             }
-
-            // Atomic replacement of all temp files over originals without deleting originals first
-            for ((origFile, tempFile) in tempPairs) {
-                try {
-                    java.nio.file.Files.move(
-                        tempFile.toPath(),
-                        origFile.toPath(),
-                        java.nio.file.StandardCopyOption.ATOMIC_MOVE,
-                        java.nio.file.StandardCopyOption.REPLACE_EXISTING
-                    )
-                } catch (_: Exception) {
-                    // Fallback to standard replace if atomic filesystem move is unsupported
-                    java.nio.file.Files.move(
-                        tempFile.toPath(),
-                        origFile.toPath(),
-                        java.nio.file.StandardCopyOption.REPLACE_EXISTING
-                    )
-                }
-            }
+            tempPairs
         } catch (e: Exception) {
             com.kryptx.app.core.security.SecurityLogger.error(
-                "KryptxDatabaseHelper", "Failed to re-encrypt attachment files on disk during VEK rotation", e
+                "KryptxDatabaseHelper", "Failed to stage re-encrypted attachment files during VEK rotation", e
             )
-            for ((_, tempFile) in tempPairs) {
-                if (tempFile.exists()) tempFile.delete()
-            }
+            discardStagedAttachments(tempPairs)
+            throw e
+        }
+    }
+
+    /**
+     * Atomically re-encrypts all disk-backed attachment files from oldKey to newKey.
+     * Uses temporary files and atomic renaming to prevent data loss or corruption during VEK rotation.
+     */
+    open suspend fun reEncryptAttachmentsOnDisk(oldKey: ByteArray, newKey: ByteArray): Unit = withContext(Dispatchers.IO) {
+        val staged = stageReEncryptAttachmentsOnDisk(oldKey, newKey)
+        try {
+            commitStagedAttachments(staged)
+        } catch (e: Exception) {
+            discardStagedAttachments(staged)
             throw e
         }
     }
@@ -1463,15 +1572,15 @@ open class KryptxDatabaseHelper(
         var metadataFileDeleted = false
         try {
             val sharedPrefsDir = File(context.applicationInfo.dataDir, "shared_prefs")
-            val metaFile = File(sharedPrefsDir, "kryptx_metadata_prefs.xml")
-            val fallbackMetaFile = File(sharedPrefsDir, "kryptx_metadata_prefs_fallback.xml")
+            val metaFile = File(sharedPrefsDir, "$metadataPrefsName.xml")
+            val fallbackMetaFile = File(sharedPrefsDir, "$fallbackMetadataPrefsName.xml")
             val metaDeleted = if (metaFile.exists()) secureOverwriteAndDeleteFile(metaFile) else true
             val fallbackDeleted = if (fallbackMetaFile.exists()) secureOverwriteAndDeleteFile(fallbackMetaFile) else true
             metadataFileDeleted = metaDeleted && fallbackDeleted
 
             val filesDir = try { context.filesDir } catch (_: Throwable) { null }
             if (filesDir != null) {
-                val keyFile = File(filesDir, ".sys_meta_k")
+                val keyFile = File(filesDir, fallbackKeyFileName)
                 if (keyFile.exists()) {
                     secureOverwriteAndDeleteFile(keyFile)
                 }
@@ -1549,7 +1658,7 @@ open class KryptxDatabaseHelper(
             tablesCleared = false
         }
         try {
-            val attachmentsDir = java.io.File(context.filesDir, "vault_attachments")
+            val attachmentsDir = java.io.File(context.filesDir, attachmentsDirName)
             if (attachmentsDir.exists() && attachmentsDir.isDirectory) {
                 attachmentsCleared = attachmentsDir.deleteRecursively() || !attachmentsDir.exists()
             }

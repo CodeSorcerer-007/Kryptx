@@ -415,15 +415,17 @@ tasks.register("buildRustEngine") {
     description = "Compiles the kryptx_crypto core for Android targets using cargo-ndk"
     
     val requiredAbis = listOf("arm64-v8a", "armeabi-v7a", "x86", "x86_64")
+    val localPropertiesFile = rootProject.file("local.properties")
+    val capturedRustSrcDir = rustSrcDir
+    val capturedJniLibsDir = jniLibsDir
     
-    inputs.dir(rustSrcDir).withPropertyName("rustSrc").ignoreEmptyDirectories()
-    outputs.files(requiredAbis.map { file("$jniLibsDir/$it/libkryptx_crypto.so") })
+    inputs.dir(capturedRustSrcDir).withPropertyName("rustSrc").ignoreEmptyDirectories()
+    outputs.files(requiredAbis.map { File(capturedJniLibsDir, "$it/libkryptx_crypto.so") })
     
     doLast {
         val localProperties = Properties()
-        val localPropertiesFile = project.rootProject.file("local.properties")
         if (localPropertiesFile.exists()) {
-            localProperties.load(localPropertiesFile.inputStream())
+            localPropertiesFile.inputStream().use { localProperties.load(it) }
         }
         
         // Comprehensive NDK path discovery across local.properties, env vars, and Android SDK
@@ -431,20 +433,20 @@ tasks.register("buildRustEngine") {
             localProperties.getProperty("sdk.dir"),
             System.getenv("ANDROID_HOME"),
             System.getenv("ANDROID_SDK_ROOT")
-        ).filterNotNull().firstOrNull { it.isNotBlank() && file(it).exists() } ?: ""
+        ).filterNotNull().firstOrNull { it.isNotBlank() && File(it).exists() } ?: ""
         val ndkVer = "27.2.12479018"
         val discoveredNdkDir = sequenceOf(
             localProperties.getProperty("ndk.dir"),
             System.getenv("ANDROID_NDK_HOME"),
             System.getenv("ANDROID_NDK_ROOT"),
-            if (sdkDir.isNotBlank()) file("$sdkDir/ndk/$ndkVer").takeIf { it.exists() }?.absolutePath else null,
+            if (sdkDir.isNotBlank()) File(sdkDir, "ndk/$ndkVer").takeIf { it.exists() }?.absolutePath else null,
             if (sdkDir.isNotBlank()) {
-                val ndkParent = file("$sdkDir/ndk")
+                val ndkParent = File(sdkDir, "ndk")
                 if (ndkParent.exists()) {
                     ndkParent.listFiles()?.filter { it.isDirectory }?.maxByOrNull { it.name }?.absolutePath
                 } else null
             } else null
-        ).filterNotNull().firstOrNull { it.isNotBlank() && file(it).exists() } ?: ""
+        ).filterNotNull().firstOrNull { it.isNotBlank() && File(it).exists() } ?: ""
         
         val isWindows = org.gradle.internal.os.OperatingSystem.current().isWindows
         val whichCmd = if (isWindows) "where" else "which"
@@ -492,10 +494,10 @@ tasks.register("buildRustEngine") {
             val pb = ProcessBuilder(
                 "cargo", "ndk",
                 "-t", "arm64-v8a", "-t", "armeabi-v7a", "-t", "x86", "-t", "x86_64",
-                "-o", jniLibsDir.absolutePath,
+                "-o", capturedJniLibsDir.absolutePath,
                 "build", "--release"
             )
-            pb.directory(rustSrcDir)
+            pb.directory(capturedRustSrcDir)
             if (discoveredNdkDir.isNotEmpty()) {
                 pb.environment()["ANDROID_NDK_HOME"] = discoveredNdkDir
             }
@@ -509,24 +511,25 @@ tasks.register("buildRustEngine") {
 
             if (discoveredNdkDir.isNotEmpty()) {
                 val exeExt = if (isWindows) ".exe" else ""
-                val stripTool = fileTree("$discoveredNdkDir/toolchains/llvm/prebuilt") {
-                    include("**/llvm-strip$exeExt")
-                }.firstOrNull()
+                val prebuiltDir = File("$discoveredNdkDir/toolchains/llvm/prebuilt")
+                val stripTool = if (prebuiltDir.exists()) {
+                    prebuiltDir.walkTopDown().firstOrNull { it.isFile && it.name == "llvm-strip$exeExt" }
+                } else null
 
                 if (stripTool?.exists() == true) {
-                    fileTree(jniLibsDir) {
-                        include("**/*.so")
-                    }.forEach { soFile ->
-                        ProcessBuilder(stripTool.absolutePath, "--strip-unneeded", soFile.absolutePath)
-                            .redirectErrorStream(true)
-                            .start()
-                            .waitFor()
-                    }
+                    capturedJniLibsDir.walkTopDown()
+                        .filter { it.isFile && it.extension == "so" }
+                        .forEach { soFile ->
+                            ProcessBuilder(stripTool.absolutePath, "--strip-unneeded", soFile.absolutePath)
+                                .redirectErrorStream(true)
+                                .start()
+                                .waitFor()
+                        }
                 }
             }
             logger.lifecycle("[Kryptx Rust NDK] cargo-ndk cross-compilation completed successfully.")
         } else {
-            val missing = requiredAbis.filter { abi -> !file("$jniLibsDir/$abi/libkryptx_crypto.so").exists() }
+            val missing = requiredAbis.filter { abi -> !File(capturedJniLibsDir, "$abi/libkryptx_crypto.so").exists() }
             if (missing.isEmpty()) {
                 logger.lifecycle("[Kryptx Rust NDK] cargo-ndk not detected in environment. Using verified pre-compiled native binaries in src/main/jniLibs.")
             } else {
@@ -547,10 +550,11 @@ tasks.register("verifyRustEngine16Kb") {
     dependsOn("buildRustEngine")
 
     val requiredAbis = listOf("arm64-v8a", "armeabi-v7a", "x86", "x86_64")
+    val capturedJniLibsDir = jniLibsDir
 
     doLast {
         for (abi in requiredAbis) {
-            val soFile = file("$jniLibsDir/$abi/libkryptx_crypto.so")
+            val soFile = File(capturedJniLibsDir, "$abi/libkryptx_crypto.so")
             if (!soFile.exists() || soFile.length() == 0L) {
                 throw GradleException("ELF verification failed: $soFile does not exist or is empty.")
             }

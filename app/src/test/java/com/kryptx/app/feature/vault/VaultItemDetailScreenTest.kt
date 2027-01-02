@@ -121,7 +121,7 @@ class VaultItemDetailScreenTest {
 
         // Focus mode toggles on and off
         compose.onNodeWithContentDescription("Enter Focus Mode").performClick()
-        compose.onNodeWithText("Focus Mode").assertIsDisplayed()
+        compose.onNodeWithText("Focus").assertIsDisplayed()
         compose.onNodeWithContentDescription("Exit Focus Mode").performClick()
 
         // Favorite toggle and edit callback

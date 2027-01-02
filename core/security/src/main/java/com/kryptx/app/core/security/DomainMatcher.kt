@@ -27,6 +27,11 @@ object DomainMatcher {
         // Strip path, query params, and anchors
         cleaned = cleaned.substringBefore('/').substringBefore('?').substringBefore('#')
 
+        // Strip optional RFC 3986 userinfo (e.g. google.com@evil.com -> evil.com)
+        if (cleaned.contains('@')) {
+            cleaned = cleaned.substringAfterLast('@')
+        }
+
         // Handle IPv6 bracket notation (e.g. [::1]:8080 or [2001:db8::1])
         if (cleaned.startsWith('[') && cleaned.contains(']')) {
             val bracketEnd = cleaned.indexOf(']')
@@ -190,9 +195,14 @@ object DomainMatcher {
      */
     fun isPackageMatch(targetPackage: String?, itemWebsite: String?, itemTitle: String?): Boolean {
         if (targetPackage.isNullOrBlank()) return false
-        val pkgClean = targetPackage.trim().lowercase()
+        val pkgClean = targetPackage.trim().lowercase().removePrefix("androidapp://")
 
         // 1. Strict Reverse-Domain Matching (e.g. twitter.com -> com.twitter)
+        val itemWebsiteClean = itemWebsite?.trim()?.lowercase()
+        if (itemWebsiteClean != null && itemWebsiteClean.startsWith("androidapp://")) {
+            val storedPkg = itemWebsiteClean.removePrefix("androidapp://").substringBefore('/').trim()
+            return storedPkg.isNotEmpty() && storedPkg == pkgClean
+        }
         val itemHost = normalizeHost(itemWebsite)
         if (itemHost.isNotEmpty() && !isIpAddress(itemHost)) {
             val hostParts = itemHost.split('.')

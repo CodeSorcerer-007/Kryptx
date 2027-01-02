@@ -195,7 +195,8 @@ object RootDetector {
                 android.security.keystore.KeyProperties.PURPOSE_SIGN
             )
             builder.setDigests(android.security.keystore.KeyProperties.DIGEST_SHA256)
-            builder.setAttestationChallenge("kryptx_secure_challenge".toByteArray())
+            val challenge = ByteArray(32).also { java.security.SecureRandom().nextBytes(it) }
+            builder.setAttestationChallenge(challenge)
 
             // Attempt to require StrongBox if available
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {

@@ -67,10 +67,13 @@ fun LoginFormFields(
             isPassword = true,
             isMonospace = true,
             trailingIcon = {
-                IconButton(onClick = {
-                    val generated = GeneratorEngine.generate(GeneratorConfig())
-                    onPasswordChange(generated.value)
-                }) {
+                IconButton(
+                    modifier = Modifier.size(48.dp),
+                    onClick = {
+                        val generated = GeneratorEngine.generate(GeneratorConfig())
+                        onPasswordChange(generated.value)
+                    }
+                ) {
                     Icon(
                         imageVector = Icons.Default.Password,
                         contentDescription = "Generate Password",
@@ -116,7 +119,10 @@ fun LoginFormFields(
             onValueChange = onTotpSecretChange,
             label = "2FA / TOTP Secret Key (optional)",
             trailingIcon = {
-                IconButton(onClick = onScanQrClick) {
+                IconButton(
+                    modifier = Modifier.size(48.dp),
+                    onClick = onScanQrClick
+                ) {
                     Icon(
                         imageVector = Icons.Default.QrCodeScanner,
                         contentDescription = "Scan 2FA QR Code",
